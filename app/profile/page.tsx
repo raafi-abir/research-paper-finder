@@ -28,7 +28,10 @@ export default function ProfilePage() {
   const [researchLevel, setResearchLevel] = useState<string>("GRADUATE");
   const [deliveryFrequency, setDeliveryFrequency] = useState<string>("EVERY_3_DAYS");
   const [papersPerDigest, setPapersPerDigest] = useState<number>(5);
+  const [emailDigestEnabled, setEmailDigestEnabled] = useState<boolean>(true);
   const [email, setEmail] = useState<string>("alex.chen@university.edu");
+  const [isSendingTest, setIsSendingTest] = useState<boolean>(false);
+  const [testEmailStatus, setTestEmailStatus] = useState<{ type: "success" | "error"; text: string } | null>(null);
 
   const activeFieldData = ACADEMIC_FIELDS.find((f) => f.name === selectedField) || ACADEMIC_FIELDS[0];
 
@@ -37,6 +40,28 @@ export default function ProfilePage() {
       setSelectedInterests(selectedInterests.filter((t) => t !== topic));
     } else {
       setSelectedInterests([...selectedInterests, topic]);
+    }
+  };
+
+  const handleSendTestEmail = async () => {
+    setIsSendingTest(true);
+    setTestEmailStatus(null);
+    try {
+      const res = await fetch("/api/email/test", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ email }),
+      });
+      const data = await res.json();
+      if (res.ok && data.success) {
+        setTestEmailStatus({ type: "success", text: "Verification email sent successfully!" });
+      } else {
+        setTestEmailStatus({ type: "error", text: data.error || "Failed to send test email" });
+      }
+    } catch {
+      setTestEmailStatus({ type: "error", text: "Network connection error" });
+    } finally {
+      setIsSendingTest(false);
     }
   };
 
@@ -57,6 +82,7 @@ export default function ProfilePage() {
         researchContext: contextText,
         deliveryFrequency,
         papersPerDigest,
+        emailDigestEnabled,
         interestSlugs: interestSlugs.length > 0 ? interestSlugs : ["power-systems"],
       };
 
@@ -351,14 +377,54 @@ export default function ProfilePage() {
                     </div>
                   </div>
 
-                  {/* Email address */}
-                  <Input
-                    label="Email address"
-                    type="email"
-                    value={email}
-                    onChange={(e) => setEmail(e.target.value)}
-                    required
-                  />
+                  {/* Email Digest Enabled Toggle */}
+                  <div className="p-4 bg-slate-50 border border-slate-200/80 rounded-xl flex items-center justify-between">
+                    <div>
+                      <div className="text-xs font-semibold text-slate-900">Email Research Briefings</div>
+                      <div className="text-[11px] text-slate-500">Receive ranked digests directly in your inbox.</div>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => setEmailDigestEnabled(!emailDigestEnabled)}
+                      className={`w-11 h-6 flex items-center rounded-full p-1 transition-colors cursor-pointer ${
+                        emailDigestEnabled ? "bg-slate-900 justify-end" : "bg-slate-300 justify-start"
+                      }`}
+                    >
+                      <div className="bg-white w-4 h-4 rounded-full shadow-xs" />
+                    </button>
+                  </div>
+
+                  {/* Email address & Test Button */}
+                  <div className="space-y-2">
+                    <Input
+                      label="Email address"
+                      type="email"
+                      value={email}
+                      onChange={(e) => setEmail(e.target.value)}
+                      required
+                    />
+
+                    <div className="flex items-center justify-between pt-1 text-xs">
+                      <button
+                        type="button"
+                        onClick={handleSendTestEmail}
+                        disabled={isSendingTest || !email}
+                        className="text-slate-600 hover:text-slate-900 font-medium underline transition-colors cursor-pointer disabled:opacity-50"
+                      >
+                        {isSendingTest ? "Sending test verification…" : "Send test verification email"}
+                      </button>
+
+                      {testEmailStatus && (
+                        <span
+                          className={`text-[11px] font-medium ${
+                            testEmailStatus.type === "success" ? "text-emerald-600" : "text-red-600"
+                          }`}
+                        >
+                          {testEmailStatus.text}
+                        </span>
+                      )}
+                    </div>
+                  </div>
 
                   <div className="flex items-center gap-3 pt-2">
                     <Button

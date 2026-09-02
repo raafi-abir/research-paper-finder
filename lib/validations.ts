@@ -23,6 +23,7 @@ export const ProfileSubmissionSchema = z.object({
   researchGoals: z.array(z.string()).optional(),
   deliveryFrequency: DeliveryFrequencyEnum.default("EVERY_3_DAYS"),
   papersPerDigest: z.number().int().min(1).max(20).default(5),
+  emailDigestEnabled: z.boolean().default(true),
   interestSlugs: z.array(z.string()).min(1, "At least one interest topic must be selected"),
 });
 

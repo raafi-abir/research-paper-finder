@@ -41,31 +41,34 @@ enum NoveltyLevel {
 }
 
 model User {
-  id           String           @id @default(uuid())
-  name         String
-  email        String           @unique
-  passwordHash String?
-  createdAt    DateTime         @default(now())
-  updatedAt    DateTime         @updatedAt
-  profile      ResearchProfile?
-  reports      Report[]
+  id               String               @id @default(uuid())
+  name             String
+  email            String               @unique
+  passwordHash     String?
+  createdAt        DateTime             @default(now())
+  updatedAt        DateTime             @updatedAt
+  profile          ResearchProfile?
+  reports          Report[]
+  emailDeliveries  EmailDelivery[]
+  paperDeliveries  UserPaperDelivery[]
 
   @@index([email])
 }
 
 model ResearchProfile {
-  id                String                    @id @default(uuid())
-  userId            String                    @unique
-  user              User                      @relation(fields: [userId], references: [id], onDelete: Cascade)
-  academicField     String
-  researchLevel     ResearchLevel             @default(GRADUATE)
-  researchContext   String?
-  researchGoals     Json?
-  deliveryFrequency DeliveryFrequency         @default(EVERY_3_DAYS)
-  papersPerDigest   Int                       @default(5)
-  createdAt         DateTime                  @default(now())
-  updatedAt         DateTime                  @updatedAt
-  interests         ResearchProfileInterest[]
+  id                 String                    @id @default(uuid())
+  userId             String                    @unique
+  user               User                      @relation(fields: [userId], references: [id], onDelete: Cascade)
+  academicField      String
+  researchLevel      ResearchLevel             @default(GRADUATE)
+  researchContext    String?
+  researchGoals      Json?
+  deliveryFrequency  DeliveryFrequency         @default(EVERY_3_DAYS)
+  papersPerDigest    Int                       @default(5)
+  emailDigestEnabled Boolean                   @default(true)
+  createdAt          DateTime                  @default(now())
+  updatedAt          DateTime                  @updatedAt
+  interests          ResearchProfileInterest[]
 
   @@index([userId])
 }
@@ -96,30 +99,31 @@ model ResearchProfileInterest {
 }
 
 model Paper {
-  id              String          @id @default(uuid())
+  id              String              @id @default(uuid())
   title           String
   abstract        String?
   authors         Json
   journal         String?
   conference      String?
   publicationDate DateTime?
-  doi             String?         @unique
+  doi             String?             @unique
   url             String?
   source          String?
-  citationCount   Int             @default(0)
+  citationCount   Int                 @default(0)
   externalId      String?
   summary         String?
   methodology     String?
   keyFindings     String?
   contributions   String?
   limitations     String?
-  createdAt       DateTime        @default(now())
-  updatedAt       DateTime        @updatedAt
+  createdAt       DateTime            @default(now())
+  updatedAt       DateTime            @updatedAt
   interests       PaperInterest[]
   reports         ReportPaper[]
   gaps            ResearchGap[]
   ideas           ResearchIdea[]
   analyses        PaperAnalysis[]
+  userDeliveries  UserPaperDelivery[]
 
   @@index([publicationDate])
   @@index([source])
@@ -145,6 +149,40 @@ model PaperAnalysis {
 
   @@index([paperId])
   @@index([promptVersion])
+}
+
+model EmailDelivery {
+  id                String    @id @default(uuid())
+  userId            String
+  user              User      @relation(fields: [userId], references: [id], onDelete: Cascade)
+  emailType         String    @default("RESEARCH_DIGEST")
+  recipientEmail    String
+  status            String    @default("PENDING")
+  provider          String    @default("resend")
+  providerMessageId String?
+  idempotencyKey    String?   @unique
+  paperIds          Json      @default("[]")
+  error             String?
+  sentAt            DateTime?
+  createdAt         DateTime  @default(now())
+  updatedAt         DateTime  @updatedAt
+
+  @@index([userId])
+  @@index([status])
+  @@index([createdAt])
+}
+
+model UserPaperDelivery {
+  id        String   @id @default(uuid())
+  userId    String
+  paperId   String
+  sentAt    DateTime @default(now())
+  user      User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+  paper     Paper    @relation(fields: [paperId], references: [id], onDelete: Cascade)
+
+  @@unique([userId, paperId])
+  @@index([userId])
+  @@index([paperId])
 }
 
 model PaperInterest {

@@ -59,6 +59,7 @@ export async function GET(request: NextRequest) {
         researchGoals: user.profile.researchGoals,
         deliveryFrequency: user.profile.deliveryFrequency,
         papersPerDigest: user.profile.papersPerDigest,
+        emailDigestEnabled: user.profile.emailDigestEnabled,
         interests: user.profile.interests.map((pi) => ({
           id: pi.interest.id,
           name: pi.interest.name,
@@ -119,6 +120,7 @@ export async function POST(request: NextRequest) {
         researchGoals: data.researchGoals || [],
         deliveryFrequency,
         papersPerDigest: data.papersPerDigest,
+        emailDigestEnabled: data.emailDigestEnabled,
       },
       create: {
         userId: user.id,
@@ -128,6 +130,7 @@ export async function POST(request: NextRequest) {
         researchGoals: data.researchGoals || [],
         deliveryFrequency,
         papersPerDigest: data.papersPerDigest,
+        emailDigestEnabled: data.emailDigestEnabled,
       },
     });
 
