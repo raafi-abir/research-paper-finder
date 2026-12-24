@@ -19,15 +19,23 @@ const MAX_DEPTH = 6;
 const SENSITIVE_KEY_PATTERNS = [
   /password/i,
   /passwd/i,
+  /passphrase/i,
+  /(?:^|[_-])pass$/i,
+  /[a-z]Pass$/,
   /secret/i,
   /token/i,
   /api[_-]?key/i,
+  /access[_-]?key/i,
+  /private[_-]?key/i,
   /authorization/i,
+  /^auth(?:$|[_-]|header|token|key|secret|scheme|user|pass)/i,
+  /jwt/i,
   /cookie/i,
   /database[_-]?url/i,
   /direct[_-]?url/i,
+  /dsn/i,
   /credential/i,
-  /private[_-]?key/i,
+  /session/i,
 ];
 
 const EMAIL_KEY_PATTERN = /(^email$|recipient|mailto)/i;
@@ -35,10 +43,13 @@ const EMAIL_KEY_PATTERN = /(^email$|recipient|mailto)/i;
 const SECRET_VALUE_PATTERNS: RegExp[] = [
   /postgres(?:ql)?:\/\/[^\s"'<>]+/gi,
   /\bBearer\s+[A-Za-z0-9._\-+/=]+/gi,
+  /\bBasic\s+[A-Za-z0-9._\-+/=]+/gi,
+  /\beyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\b/g,
   /\bAIza[0-9A-Za-z\-_]{20,}/g,
   /\bre_[0-9A-Za-z_]{16,}/g,
   /\bsk-[0-9A-Za-z\-_]{16,}/g,
-  /([?&](?:key|api_key|token|secret)=)[^&\s"'<>]+/gi,
+  /\b(?:AKIA|ASIA)[0-9A-Z]{16}\b/g,
+  /([?&](?:key|api[_-]?key|apikey|access[_-]?token|refresh[_-]?token|id[_-]?token|token|secret|client[_-]?secret|password|passwd|pass)=)[^&#\s"'<>]+/gi,
 ];
 
 const EMAIL_INLINE_PATTERN =
@@ -99,6 +110,10 @@ function redactValue(
   }
 
   if (value instanceof Error) {
+    if (seen.has(value)) {
+      return "[CIRCULAR]";
+    }
+    seen.add(value);
     const errorRecord: Record<string, unknown> = {
       name: value.name,
       message: sanitizeString(value.message),
@@ -109,6 +124,10 @@ function redactValue(
     }
     if (process.env.NODE_ENV !== "production" && value.stack) {
       errorRecord.stack = sanitizeString(value.stack.split("\n").slice(0, 6).join("\n"));
+    }
+    const cause = (value as { cause?: unknown }).cause;
+    if (cause !== undefined && depth < MAX_DEPTH) {
+      errorRecord.cause = redactValue(cause, seen, depth + 1);
     }
     return errorRecord;
   }
@@ -170,8 +189,10 @@ function emitLog(
     message: sanitizeString(message),
   };
 
-  if (baseContext.scope) entry.scope = baseContext.scope;
-  if (baseContext.requestId) entry.requestId = baseContext.requestId;
+  if (baseContext.scope) entry.scope = sanitizeString(String(baseContext.scope));
+  if (baseContext.requestId) {
+    entry.requestId = sanitizeString(String(baseContext.requestId));
+  }
 
   const extraContext: Record<string, unknown> = {};
   for (const [k, v] of Object.entries(baseContext)) {
@@ -189,7 +210,17 @@ function emitLog(
     entry.meta = redactValue(mergedMeta, seen, 0);
   }
 
-  const serialized = JSON.stringify(entry);
+  let serialized: string;
+  try {
+    serialized = JSON.stringify(entry);
+  } catch {
+    serialized = JSON.stringify({
+      timestamp: entry.timestamp,
+      level: entry.level,
+      message: entry.message,
+      meta: "[UNSERIALIZABLE]",
+    });
+  }
   if (level === "error") {
     console.error(serialized);
   } else if (level === "warn") {

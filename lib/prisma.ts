@@ -5,6 +5,10 @@ import { createMockPrismaClient } from "./mockPrisma";
 
 const prismaLogger = createLogger("prisma");
 
+function isNextBuildPhase(): boolean {
+  return process.env.NEXT_PHASE === "phase-production-build";
+}
+
 const globalForPrisma = globalThis as unknown as {
   prisma: PrismaClient | undefined;
 };
@@ -84,18 +88,23 @@ function buildDatabaseUrl(rawUrl: string): string {
   }
 }
 
-function createPrismaClient(): PrismaClient {
+export function createPrismaClient(): PrismaClient {
   let rawUrl: string | undefined;
   try {
-    rawUrl = getDatabaseUrl();
+    rawUrl = getDatabaseUrl({ requiredInProduction: true });
   } catch (err) {
-    prismaLogger.error("Invalid DATABASE_URL configuration", { error: err });
-    if (isProductionEnv()) {
+    prismaLogger.error("DATABASE_URL configuration error", { error: err });
+    if (isProductionEnv() && !isNextBuildPhase()) {
       throw err;
     }
   }
 
   if (!rawUrl) {
+    if (isProductionEnv() && !isNextBuildPhase()) {
+      throw new Error(
+        "Missing required server environment variable: DATABASE_URL must be set in production."
+      );
+    }
     prismaLogger.warn("DATABASE_URL not set; using seeded in-memory mock store.");
     return createMockPrismaClient() as unknown as PrismaClient;
   }
@@ -152,6 +161,12 @@ function createPrismaClient(): PrismaClient {
 
     return resilientClient as unknown as PrismaClient;
   } catch (err) {
+    if (isProductionEnv() && !isNextBuildPhase()) {
+      prismaLogger.error("Database client initialization failed in production", {
+        error: err,
+      });
+      throw err;
+    }
     prismaLogger.warn(
       "Database client initialization failed; using seeded in-memory mock store.",
       { error: err }

@@ -192,7 +192,9 @@ export function getAppUrl(): string {
 /**
  * Validate and return only DATABASE_URL without validating unrelated optional services.
  */
-export function getDatabaseUrl(): string | undefined {
+export function getDatabaseUrl(options?: {
+  requiredInProduction?: boolean;
+}): string | undefined {
   assertServerContext();
   const result = DatabaseEnvSchema.safeParse({
     DATABASE_URL: process.env.DATABASE_URL,
@@ -200,6 +202,16 @@ export function getDatabaseUrl(): string | undefined {
   if (!result.success) {
     throw new Error(
       `Invalid database environment configuration: ${formatZodIssues(result.error)}`
+    );
+  }
+  if (
+    options?.requiredInProduction &&
+    !result.data.DATABASE_URL &&
+    isProductionEnv() &&
+    !isNextBuildPhase()
+  ) {
+    throw new Error(
+      "Missing required server environment variable: DATABASE_URL must be set in production."
     );
   }
   return result.data.DATABASE_URL;
