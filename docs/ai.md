@@ -36,10 +36,10 @@ PaperScout's AI Research Intelligence layer turns academic papers into structure
 ┌─────────────────────────────────────────────────────────────┐
 │                  AI Provider Abstraction                    │
 │                                                             │
-│  ┌─────────────────┐  ┌─────────────────┐  ┌─────────────┐  │
-│  │ Gemini Provider │  │ OpenAI Provider │  │    Mock     │  │
-│  │ (Gemini 1.5)    │  │ (GPT-4o-mini)   │  │ (Dev/Test)  │  │
-│  └─────────────────┘  └─────────────────┘  └─────────────┘  │
+│  ┌─────────────────┐  ┌─────────────┐                       │
+│  │ Gemini Provider │  │    Mock     │                       │
+│  │ (Gemini 1.5)    │  │ (Dev/Test)  │                       │
+│  └─────────────────┘  └─────────────┘                       │
 └─────────────────────────────────────────────────────────────┘
 ```
 
@@ -66,10 +66,10 @@ The active provider is chosen dynamically by the factory in `lib/ai/client.ts`.
 Add to `.env`:
 
 ```env
-# AI Provider Selection: "mock" | "gemini" | "openai"
+# AI Provider Selection: "mock" | "gemini"
 AI_PROVIDER=mock
 
-# Model selection (optional, default: gemini-1.5-flash or gpt-4o-mini)
+# Model selection (optional, default: gemini-1.5-flash)
 AI_MODEL=gemini-1.5-flash
 
 # API Credentials (never exposed to client/browser)
