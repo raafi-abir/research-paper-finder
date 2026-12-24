@@ -1,6 +1,10 @@
 // lib/ai/providers/geminiProvider.ts
 import { z } from "zod";
+import { getAIConfig } from "@/lib/env";
+import { createLogger } from "@/lib/logger";
 import { AIProvider } from "../types";
+
+const aiLogger = createLogger("ai.gemini");
 
 export class GeminiAIProvider implements AIProvider {
   name = "gemini";
@@ -8,16 +12,17 @@ export class GeminiAIProvider implements AIProvider {
   private model: string;
 
   constructor(apiKey?: string, model?: string) {
-    this.apiKey = apiKey || process.env.AI_API_KEY || process.env.GEMINI_API_KEY || "";
-    this.model = model || process.env.AI_MODEL || "gemini-1.5-flash";
+    const config = getAIConfig();
+    this.apiKey = apiKey || config.apiKey || "";
+    this.model = model || config.model || "gemini-1.5-flash";
     if (!this.apiKey) {
-      console.warn("GeminiAIProvider initialized without AI_API_KEY / GEMINI_API_KEY. Will fallback to mock if invoked without key.");
+      aiLogger.warn("GeminiAIProvider initialized without API key configured.");
     }
   }
 
   async generateStructured<T>(
     prompt: string,
-    schema: z.ZodType<T, z.ZodTypeDef, any>,
+    schema: z.ZodType<T, z.ZodTypeDef, unknown>,
     systemPrompt?: string
   ): Promise<T> {
     if (!this.apiKey) {

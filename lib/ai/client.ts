@@ -1,5 +1,6 @@
 // lib/ai/client.ts
 import { AIProvider } from "./types";
+import { getAIConfig } from "@/lib/env";
 import { MockAIProvider } from "./providers/mockProvider";
 import { GeminiAIProvider } from "./providers/geminiProvider";
 
@@ -8,14 +9,14 @@ let defaultProvider: AIProvider | null = null;
 /**
  * Get or initialize the configured AI provider.
  * Selection priority:
- * 1. AI_PROVIDER env var ("mock" | "gemini")
+ * 1. AI_PROVIDER env var ("mock" | "gemini" | "google")
  * 2. If AI_API_KEY / GEMINI_API_KEY exists -> GeminiAIProvider
  * 3. Default fallback -> MockAIProvider
  */
 export function getAIProvider(): AIProvider {
   if (defaultProvider) return defaultProvider;
 
-  const providerType = (process.env.AI_PROVIDER || "").toLowerCase().trim();
+  const { provider: providerType, geminiApiKey, aiApiKey } = getAIConfig();
 
   if (providerType === "gemini") {
     defaultProvider = new GeminiAIProvider();
@@ -23,7 +24,7 @@ export function getAIProvider(): AIProvider {
     defaultProvider = new MockAIProvider();
   } else {
     // Auto-detect based on presence of API keys
-    if (process.env.GEMINI_API_KEY || (process.env.AI_API_KEY && process.env.AI_API_KEY.startsWith("AIza"))) {
+    if (geminiApiKey || (aiApiKey && aiApiKey.startsWith("AIza"))) {
       defaultProvider = new GeminiAIProvider();
     } else {
       defaultProvider = new MockAIProvider();

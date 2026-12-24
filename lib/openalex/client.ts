@@ -1,5 +1,6 @@
 // lib/openalex/client.ts
 import { OpenAlexResponse, OpenAlexSearchOptions } from "./types";
+import { getOpenAlexEnvConfig } from "@/lib/env";
 
 export const DEFAULT_RESULTS_PER_INTEREST = 10;
 
@@ -21,8 +22,7 @@ export async function searchOpenAlexWorks(
     return { meta: { count: 0, page: 1, per_page: 0 }, results: [] };
   }
 
-  const apiUrl = (process.env.OPENALEX_API_URL || "https://api.openalex.org").replace(/\/$/, "");
-  const mailto = process.env.OPENALEX_MAILTO || "researcher@paperscout.internal";
+  const { apiUrl, mailto } = getOpenAlexEnvConfig();
 
   const perPage = Math.min(Math.max(options.perPage || DEFAULT_RESULTS_PER_INTEREST, 1), 50);
   const page = Math.max(options.page || 1, 1);

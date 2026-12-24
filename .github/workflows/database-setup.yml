@@ -1,47 +1,44 @@
-name: Database Setup
+name: Database Migrations (Disabled Pending P0-2)
+
+# SAFETY NOTICE (P0-1):
+# The previous workflow ran `npx prisma db push` and `npx prisma db seed`,
+# which can destructively modify schema or duplicate production records.
+# Both have been removed. Do NOT enable deployment until:
+#   1. A verified PostgreSQL backup and restore drill exist.
+#   2. Baseline Prisma migrations are committed under prisma/migrations/ (P0-2).
+#   3. Environment protection rules and human approval are enabled.
 
 on:
   workflow_dispatch:
+    inputs:
+      confirm_migrate_deploy:
+        description: "Type DEPLOY_MIGRATIONS once baseline migrations and backups exist"
+        required: true
+        default: "DISABLED"
+        type: string
 
 permissions:
   contents: read
 
 jobs:
-  setup-database:
+  guard:
     runs-on: ubuntu-latest
     steps:
-      - name: Check out repository
-        uses: actions/checkout@v4
-
-      - name: Set up Node.js
-        uses: actions/setup-node@v4
-        with:
-          node-version: 20
-          cache: npm
-
-      - name: Validate DATABASE_URL
+      - name: Safety gate (blocks execution until P0-2 prerequisites exist)
         env:
-          DATABASE_URL: ${{ secrets.DATABASE_URL }}
+          CONFIRM: ${{ inputs.confirm_migrate_deploy }}
         run: |
-          if [[ -z "${DATABASE_URL:-}" ]]; then
-            echo "::error::Required GitHub Actions secret DATABASE_URL is not configured."
+          if [[ "${CONFIRM}" != "DEPLOY_MIGRATIONS" ]]; then
+            echo "::error::Database deployment workflow is disabled pending P0-2 baseline migrations and verified backups."
             exit 1
           fi
-
-      - name: Install dependencies
-        run: npm ci
-
-      - name: Generate Prisma Client
-        run: npx prisma generate
-        env:
-          DATABASE_URL: ${{ secrets.DATABASE_URL }}
-
-      - name: Push Prisma schema to database
-        run: npx prisma db push
-        env:
-          DATABASE_URL: ${{ secrets.DATABASE_URL }}
-
-      - name: Seed database
-        run: npx prisma db seed
-        env:
-          DATABASE_URL: ${{ secrets.DATABASE_URL }}
+          echo "::error::Baseline prisma/migrations/ directory has not been created yet. Complete P0-2 before enabling 'prisma migrate deploy'."
+          exit 1
+      # Future P0-2 steps (enable only after baseline migrations + verified backup):
+      # - uses: actions/checkout@v4
+      # - uses: actions/setup-node@v4 (node-version: 22, cache: npm)
+      # - run: npm ci
+      # - run: npx prisma generate
+      # - run: npx prisma migrate deploy
+      #   env:
+      #     DATABASE_URL: ${{ secrets.DATABASE_URL }}

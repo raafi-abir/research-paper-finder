@@ -1,5 +1,6 @@
 // lib/email/resend.ts
 import { Resend } from "resend";
+import { getResendEnvConfig } from "@/lib/env";
 
 let resendInstance: Resend | null = null;
 
@@ -9,7 +10,7 @@ let resendInstance: Resend | null = null;
 export function getResendClient(): Resend | null {
   if (resendInstance) return resendInstance;
 
-  const apiKey = process.env.RESEND_API_KEY;
+  const { apiKey } = getResendEnvConfig();
   if (!apiKey || apiKey.trim() === "") {
     return null;
   }
@@ -22,8 +23,7 @@ export function getResendClient(): Resend | null {
  * Get the configured sender email address and name.
  */
 export function getSenderEmail(): { from: string; senderName: string } {
-  const senderName = process.env.RESEND_FROM_NAME || "PaperScout";
-  const fromEmail = process.env.RESEND_FROM_EMAIL || "onboarding@resend.dev";
+  const { fromName: senderName, fromEmail } = getResendEnvConfig();
 
   return {
     from: `${senderName} <${fromEmail}>`,
@@ -35,6 +35,6 @@ export function getSenderEmail(): { from: string; senderName: string } {
  * Check whether Resend is configured with a valid API key.
  */
 export function isResendConfigured(): boolean {
-  const apiKey = process.env.RESEND_API_KEY;
+  const { apiKey } = getResendEnvConfig();
   return Boolean(apiKey && apiKey.trim().length > 0);
 }

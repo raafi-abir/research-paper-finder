@@ -1,7 +1,10 @@
 // lib/services/discoveryService.ts
 import { prisma } from "@/lib/prisma";
+import { createLogger } from "@/lib/logger";
 import { searchOpenAlexWorks, DEFAULT_RESULTS_PER_INTEREST } from "@/lib/openalex/client";
 import { mapOpenAlexWorkToNormalizedPaper } from "@/lib/openalex/mapper";
+
+const discoveryLogger = createLogger("discovery.service");
 
 export interface DiscoveryOptions {
   resultsPerInterest?: number;
@@ -200,7 +203,10 @@ export async function discoverPapersForUser(
       }
     } catch (err: unknown) {
       const errorMessage = err instanceof Error ? err.message : String(err);
-      console.error(`Error discovering papers for interest "${interest.name}":`, errorMessage);
+      discoveryLogger.error("Error discovering papers for interest", {
+        interest: interest.name,
+        error: err,
+      });
       summary.errors.push({
         interest: interest.name,
         error: errorMessage,

@@ -1,6 +1,6 @@
 "use client";
 
-import React, { useState, useEffect } from "react";
+import React, { useState, useEffect, useCallback } from "react";
 import { X, RefreshCw, AlertCircle, ArrowUpRight, Scale, CheckCircle2, Split } from "lucide-react";
 import { PaperComparisonResult } from "@/lib/ai/types";
 
@@ -19,7 +19,7 @@ export function PaperComparisonModal({
   const [isLoading, setIsLoading] = useState<boolean>(false);
   const [error, setError] = useState<string | null>(null);
 
-  const fetchComparison = async () => {
+  const fetchComparison = useCallback(async () => {
     if (paperIds.length === 0) return;
     setIsLoading(true);
     setError(null);
@@ -42,14 +42,22 @@ export function PaperComparisonModal({
     } finally {
       setIsLoading(false);
     }
-  };
+  }, [paperIds]);
 
   useEffect(() => {
-    if (isOpen && paperIds.length > 0) {
+    if (!isOpen || paperIds.length === 0) return;
+    let cancelled = false;
+    const load = async () => {
+      await Promise.resolve();
+      if (cancelled) return;
       setComparison(null);
-      fetchComparison();
-    }
-  }, [isOpen, paperIds]);
+      await fetchComparison();
+    };
+    void load();
+    return () => {
+      cancelled = true;
+    };
+  }, [isOpen, paperIds, fetchComparison]);
 
   if (!isOpen) return null;
 

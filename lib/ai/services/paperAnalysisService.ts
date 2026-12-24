@@ -1,5 +1,6 @@
 // lib/ai/services/paperAnalysisService.ts
 import { prisma } from "@/lib/prisma";
+import { createLogger } from "@/lib/logger";
 import { getAIProvider } from "../client";
 import {
   PaperSummary,
@@ -21,6 +22,8 @@ import {
   ANALYZE_SYSTEM_PROMPT,
   ANALYZE_PROMPT_VERSION,
 } from "../prompts/analyze";
+
+const analysisLogger = createLogger("ai.analysis");
 
 export interface AnalysisServiceOptions {
   forceRefresh?: boolean;
@@ -53,7 +56,10 @@ export async function summarizePaper(
         };
       }
     } catch (err) {
-      console.warn("DB query for cached analysis failed, proceeding to generate:", err);
+      analysisLogger.warn("DB query for cached summary failed, proceeding to generate", {
+        paperId,
+        error: err,
+      });
     }
   }
 
@@ -99,7 +105,10 @@ export async function summarizePaper(
       },
     });
   } catch (err) {
-    console.warn("Failed to persist summary to PaperAnalysis:", err);
+    analysisLogger.warn("Failed to persist summary to PaperAnalysis", {
+      paperId,
+      error: err,
+    });
   }
 
   return {
@@ -150,7 +159,10 @@ export async function analyzePaper(
         };
       }
     } catch (err) {
-      console.warn("DB query for cached analysis failed, proceeding to generate:", err);
+      analysisLogger.warn("DB query for cached analysis failed, proceeding to generate", {
+        paperId,
+        error: err,
+      });
     }
   }
 
@@ -197,7 +209,10 @@ export async function analyzePaper(
       },
     });
   } catch (err) {
-    console.warn("Failed to persist analysis to PaperAnalysis:", err);
+    analysisLogger.warn("Failed to persist analysis to PaperAnalysis", {
+      paperId,
+      error: err,
+    });
   }
 
   return {

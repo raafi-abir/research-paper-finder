@@ -1,6 +1,6 @@
 "use client";
 
-import React, { useState, useEffect } from "react";
+import React, { useState, useEffect, useCallback } from "react";
 import { X, Sparkles, RefreshCw, AlertCircle, ArrowUpRight, CheckCircle2, ShieldAlert } from "lucide-react";
 import { PaperAnalysisResult } from "@/lib/ai/types";
 
@@ -22,7 +22,7 @@ export function PaperAnalysisModal({
   const [error, setError] = useState<string | null>(null);
   const [activeTab, setActiveTab] = useState<"summary" | "methodology" | "findings" | "limitations">("summary");
 
-  const fetchAnalysis = async (forceRefresh = false) => {
+  const fetchAnalysis = useCallback(async (forceRefresh = false) => {
     if (!paperId) return;
     setIsLoading(true);
     setError(null);
@@ -45,14 +45,22 @@ export function PaperAnalysisModal({
     } finally {
       setIsLoading(false);
     }
-  };
+  }, [paperId]);
 
   useEffect(() => {
-    if (isOpen && paperId) {
+    if (!isOpen || !paperId) return;
+    let cancelled = false;
+    const load = async () => {
+      await Promise.resolve();
+      if (cancelled) return;
       setAnalysis(null);
-      fetchAnalysis(false);
-    }
-  }, [isOpen, paperId]);
+      await fetchAnalysis(false);
+    };
+    void load();
+    return () => {
+      cancelled = true;
+    };
+  }, [isOpen, paperId, fetchAnalysis]);
 
   if (!isOpen) return null;
 

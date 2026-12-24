@@ -109,7 +109,7 @@ export interface AIProvider {
   name: string;
   generateStructured<T>(
     prompt: string,
-    schema: z.ZodType<T, z.ZodTypeDef, any>,
+    schema: z.ZodType<T, z.ZodTypeDef, unknown>,
     systemPrompt?: string
   ): Promise<T>;
 }

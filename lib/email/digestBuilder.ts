@@ -1,5 +1,6 @@
 // lib/email/digestBuilder.ts
 import { prisma } from "@/lib/prisma";
+import { getAppUrl } from "@/lib/env";
 import { rankAndDiversifyPapers } from "@/lib/ranking/engine";
 import { UserProfileContext, PaperCandidate } from "@/lib/ranking/types";
 import { DigestPaper, ResearchDigestData } from "./types";
@@ -76,7 +77,7 @@ export async function buildResearchDigest(
   // 4. Build Phase 4 user ranking context
   const userProfileContext: UserProfileContext = {
     academicField: user.profile.academicField,
-    researchLevel: user.profile.researchLevel as any,
+    researchLevel: user.profile.researchLevel as UserProfileContext["researchLevel"],
     researchContext: user.profile.researchContext,
     researchGoals: Array.isArray(user.profile.researchGoals)
       ? (user.profile.researchGoals as string[])
@@ -133,20 +134,24 @@ export async function buildResearchDigest(
     // Extract key findings
     let keyFindings: string[] = [];
     if (analysis?.findings && typeof analysis.findings === "object") {
-      const findingsObj = analysis.findings as any;
+      const findingsObj = analysis.findings as { mainFindings?: unknown };
       if (Array.isArray(findingsObj.mainFindings)) {
-        keyFindings = findingsObj.mainFindings.slice(0, 3);
+        keyFindings = findingsObj.mainFindings as string[];
+        keyFindings = keyFindings.slice(0, 3);
       }
     }
 
     // Extract limitations
     let limitations: string[] = [];
     if (analysis?.limitations && typeof analysis.limitations === "object") {
-      const limObj = analysis.limitations as any;
+      const limObj = analysis.limitations as {
+        authorStated?: unknown;
+        inferred?: unknown;
+      };
       if (Array.isArray(limObj.authorStated) && limObj.authorStated.length > 0) {
-        limitations = limObj.authorStated.slice(0, 2);
+        limitations = (limObj.authorStated as string[]).slice(0, 2);
       } else if (Array.isArray(limObj.inferred)) {
-        limitations = limObj.inferred.slice(0, 2);
+        limitations = (limObj.inferred as string[]).slice(0, 2);
       }
     }
 
@@ -188,7 +193,7 @@ export async function buildResearchDigest(
     };
   });
 
-  const appUrl = process.env.NEXT_PUBLIC_APP_URL || "https://paperscout.app";
+  const appUrl = getAppUrl();
 
   return {
     recipientEmail: user.email,

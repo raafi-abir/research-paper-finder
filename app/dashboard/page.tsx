@@ -118,7 +118,16 @@ export default function DashboardPage() {
   }, [sortBy, filterInterest]);
 
   useEffect(() => {
-    loadData();
+    let cancelled = false;
+    const run = async () => {
+      await Promise.resolve();
+      if (cancelled) return;
+      await loadData();
+    };
+    void run();
+    return () => {
+      cancelled = true;
+    };
   }, [loadData]);
 
   // Trigger OpenAlex discovery

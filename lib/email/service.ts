@@ -1,11 +1,15 @@
 // lib/email/service.ts
 import * as React from "react";
 import { prisma } from "@/lib/prisma";
+import { getAppUrl } from "@/lib/env";
+import { createLogger } from "@/lib/logger";
 import { getResendClient, getSenderEmail, isResendConfigured } from "./resend";
 import { ResearchDigestEmail } from "./templates/ResearchDigestEmail";
 import { TestEmail } from "./templates/TestEmail";
 import { ResearchDigestData, EmailDeliveryResult, SendDigestOptions } from "./types";
 import { buildResearchDigest } from "./digestBuilder";
+
+const emailLogger = createLogger("email.service");
 
 /**
  * Send a structured research digest to a user with idempotency and delivery logging.
@@ -51,7 +55,7 @@ export async function sendResearchDigest(
       };
     }
   } catch (err) {
-    console.warn("Idempotency check query failed, proceeding with send:", err);
+    emailLogger.warn("Idempotency check query failed, proceeding with send", { error: err });
   }
 
   const { from } = getSenderEmail();
@@ -73,7 +77,7 @@ export async function sendResearchDigest(
       },
     });
   } catch (err) {
-    console.warn("Failed to create EmailDelivery PENDING record:", err);
+    emailLogger.warn("Failed to create EmailDelivery PENDING record", { error: err });
   }
 
   // 4. Send email via Resend (or Mock provider in offline/dev mode)
@@ -109,7 +113,11 @@ export async function sendResearchDigest(
       // Record delivered papers in UserPaperDelivery
       await recordUserPaperDeliveries(userId, paperIds);
 
-      console.log(`[EmailService] Research digest sent to ${digest.recipientEmail} (${paperIds.length} papers). Resend ID: ${messageId}`);
+      emailLogger.info("Research digest sent", {
+        recipientEmail: digest.recipientEmail,
+        paperCount: paperIds.length,
+        providerMessageId: messageId,
+      });
 
       return {
         success: true,
@@ -121,7 +129,7 @@ export async function sendResearchDigest(
       };
     } catch (sendError) {
       const errMessage = sendError instanceof Error ? sendError.message : "Unknown send error";
-      console.error("[EmailService] Resend send failure:", errMessage);
+      emailLogger.error("Resend send failure", { error: sendError });
 
       if (deliveryRecord) {
         await prisma.emailDelivery.update({
@@ -144,9 +152,10 @@ export async function sendResearchDigest(
     }
   } else {
     // Development / Mock mode when RESEND_API_KEY is unset
-    console.log(
-      `[EmailService:Mock] RESEND_API_KEY is not set. Simulating delivery of Research Digest to ${digest.recipientEmail} (${paperIds.length} papers).`
-    );
+    emailLogger.info("RESEND_API_KEY not set; simulating research digest delivery", {
+      recipientEmail: digest.recipientEmail,
+      paperCount: paperIds.length,
+    });
 
     if (deliveryRecord) {
       await prisma.emailDelivery.update({
@@ -183,7 +192,7 @@ export async function sendTestEmail(
 ): Promise<EmailDeliveryResult> {
   const { from } = getSenderEmail();
   const subject = "PaperScout — Email Delivery Verification";
-  const appUrl = process.env.NEXT_PUBLIC_APP_URL || "https://paperscout.app";
+  const appUrl = getAppUrl();
 
   let deliveryRecord;
   try {
@@ -197,7 +206,7 @@ export async function sendTestEmail(
       },
     });
   } catch (err) {
-    console.warn("Failed to create test EmailDelivery record:", err);
+    emailLogger.warn("Failed to create test EmailDelivery record", { error: err });
   }
 
   const resend = getResendClient();
@@ -259,7 +268,7 @@ export async function sendTestEmail(
     }
   } else {
     // Mock test email
-    console.log(`[EmailService:Mock] Simulating test email to ${recipientEmail}.`);
+    emailLogger.info("Simulating test email delivery", { recipientEmail });
 
     if (deliveryRecord) {
       await prisma.emailDelivery.update({
@@ -303,6 +312,6 @@ async function recordUserPaperDeliveries(userId: string, paperIds: string[]) {
       });
     }
   } catch (err) {
-    console.warn("Failed to record UserPaperDelivery records:", err);
+    emailLogger.warn("Failed to record UserPaperDelivery records", { error: err });
   }
 }
