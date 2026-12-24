@@ -384,6 +384,141 @@ async function runTests() {
     assert(parsed.meta.bigIntValue === "99", "BigInt serialized safely");
   }
 
+  // 6b. Encoded query parameter names & nested percent-encoded redirect URL regression tests
+  console.log("  Testing encoded query parameter names & nested redirect URL redaction...");
+  {
+    const sixLayerEncodedRedirect = (() => {
+      let v = "https://deep.example?token=OVER_DEPTH_TOK&ok=1";
+      for (let i = 0; i < 6; i++) {
+        v = encodeURIComponent(v);
+      }
+      return `https://example.com?redirect=${v}&outer=kept`;
+    })();
+
+    const captured = captureWarn(() => {
+      const urlLogger = createLogger({ scope: "logger.url-hardening" });
+      urlLogger.warn("Redirect and encoded query test", {
+        caseEncodedName: "https://example.com?%61piKey=ENCNAME_SECRET&safe=keep1",
+        caseEncodedAccess:
+          "https://example.com?%61ccess%5ftoken=ENC_ACCESS_TOK&page=4",
+        caseDoubleEncodedName:
+          "https://example.com?%2561piKey=DOUBLE_ENC_PARAM_SECRET&mode=list",
+        caseMixedCaseEncoded:
+          "https://example.com?%41pi%4b%65y=MIXED_API_KEY&%43lient%5F%53ecret=MIXED_CLIENT_SECRET&tab=overview",
+        caseNestedRedirect1:
+          "https://example.com?redirect=https%3A%2F%2Fx.com%3Ftoken%3DNESTED_TOK%26page%3D2",
+        caseNestedRedirect2:
+          "https://example.com?return_to=https%3A%2F%2Fy.example%2Foauth%3Fclient_secret%3DNESTED_CLIENT_SECRET%26view%3Dcompact",
+        caseEncodedRedirectName:
+          "https://example.com?%72edirect=https%3A%2F%2Fx.com%3Ftoken%3DENC_REDIR_PARAM_TOK%26safe%3Dyes",
+        caseMultiLevelNested:
+          "https://example.com?redirect=https%3A%2F%2Fmid.example%2Fgo%3Fnext%3Dhttps%253A%252F%252Fleaf.example%253FreturnTo%253Dhttps%25253A%25252F%25252Fend.example%25253Ftoken%25253DMULTI_LEVEL_TOK%252526lang%25253Den%26step%3D3",
+        caseDoubleEncodedRedirect:
+          "https://example.com?redirect=https%253A%252F%252Fz.example%253Ftoken%253DDOUBLE_ENC_TOK%2526section%253Drefs",
+        caseOverDepthRedirect: sixLayerEncodedRedirect,
+        caseMalformedQueryName:
+          "https://example.com?%E0%A4%A=harmless&%61piKey=MALFORMED_SIBLING_SECRET&note=%ZZ",
+        caseMalformedNestedRedirect:
+          "https://example.com?redirect=https%3A%2F%2Fx.com%3Ftoken%3DMALFORMED_TOK%E0%A4%A%26ok%3Dyes&trail=%ZZ",
+        caseMalformedRedirectValue: "https://example.com?redirect=%E0%A4%A%ZZ&state=ready",
+        caseSafeNestedRedirect:
+          "https://example.com?redirect=https%3A%2F%2Fdocs.example%2Fguide%3Fpage%3D7%26lang%3Den",
+        caseTwoUrlsInOneString:
+          "from https://example.com?redirect=https%3A%2F%2Fx.com%3Ftoken%3DFIRST_URL_TOK%26a%3D1 to https://other.example?%61piKey=SECOND_URL_KEY&b=2",
+      });
+    });
+
+    assert(captured.length === 1, "Captured single JSON log entry for URL hardening tests");
+    const raw = captured[0];
+
+    const forbidden = [
+      "ENCNAME_SECRET",
+      "ENC_ACCESS_TOK",
+      "DOUBLE_ENC_PARAM_SECRET",
+      "MIXED_API_KEY",
+      "MIXED_CLIENT_SECRET",
+      "NESTED_TOK",
+      "NESTED_CLIENT_SECRET",
+      "ENC_REDIR_PARAM_TOK",
+      "MULTI_LEVEL_TOK",
+      "DOUBLE_ENC_TOK",
+      "OVER_DEPTH_TOK",
+      "MALFORMED_SIBLING_SECRET",
+      "MALFORMED_TOK",
+      "FIRST_URL_TOK",
+      "SECOND_URL_KEY",
+    ];
+    for (const secret of forbidden) {
+      assert(!raw.includes(secret), `Encoded/nested secret must be redacted: ${secret}`);
+    }
+
+    const parsed = JSON.parse(raw) as { meta: Record<string, string> };
+
+    // Safe parameters preserved and readable
+    assert(parsed.meta.caseEncodedName.includes("safe=keep1"), "Safe sibling preserved for %61piKey");
+    assert(
+      parsed.meta.caseEncodedAccess.includes("page=4"),
+      "Safe sibling preserved for encoded access_token"
+    );
+    assert(
+      parsed.meta.caseDoubleEncodedName.includes("mode=list"),
+      "Safe sibling preserved for double-encoded param name"
+    );
+    assert(
+      parsed.meta.caseMixedCaseEncoded.includes("tab=overview"),
+      "Safe sibling preserved for mixed-case encoded param names"
+    );
+    assert(
+      parsed.meta.caseNestedRedirect1.includes("page=2"),
+      "Safe nested param preserved alongside redacted token"
+    );
+    assert(
+      parsed.meta.caseNestedRedirect2.includes("view=compact"),
+      "Safe nested param preserved alongside redacted client_secret"
+    );
+    assert(
+      parsed.meta.caseEncodedRedirectName.includes("safe=yes"),
+      "Safe nested param preserved for encoded redirect param name"
+    );
+    assert(
+      parsed.meta.caseMultiLevelNested.includes("lang=en") &&
+        parsed.meta.caseMultiLevelNested.includes("step=3"),
+      "Safe params preserved across multi-level nested redirects"
+    );
+    assert(
+      parsed.meta.caseDoubleEncodedRedirect.includes("section=refs"),
+      "Safe nested param preserved for double-encoded redirect URL"
+    );
+    assert(
+      parsed.meta.caseOverDepthRedirect.includes("outer=kept"),
+      "Outer safe param preserved when over-depth redirect fails closed"
+    );
+    assert(
+      parsed.meta.caseMalformedQueryName.includes("%E0%A4%A=harmless") &&
+        parsed.meta.caseMalformedQueryName.includes("note=%ZZ"),
+      "Malformed percent sequences outside sensitive params preserved without throwing"
+    );
+    assert(
+      parsed.meta.caseMalformedNestedRedirect.includes("ok=yes") &&
+        parsed.meta.caseMalformedNestedRedirect.includes("trail=%ZZ"),
+      "Safe params preserved alongside malformed nested redirect URL"
+    );
+    assert(
+      parsed.meta.caseMalformedRedirectValue.includes("state=ready"),
+      "Malformed redirect value does not throw or break sibling params"
+    );
+    assert(
+      parsed.meta.caseSafeNestedRedirect ===
+        "https://example.com?redirect=https%3A%2F%2Fdocs.example%2Fguide%3Fpage%3D7%26lang%3Den",
+      "Completely safe nested redirect URL preserved verbatim"
+    );
+    assert(
+      parsed.meta.caseTwoUrlsInOneString.includes("a=1") &&
+        parsed.meta.caseTwoUrlsInOneString.includes("b=2"),
+      "Both URLs sanitized independently in a single log string"
+    );
+  }
+
   console.log("✔ All P0-1 Foundation unit tests passed successfully!\n");
 }
 

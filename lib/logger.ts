@@ -15,6 +15,8 @@ const LEVEL_PRIORITY: Record<LogLevel, number> = {
 
 const REDACTED = "[REDACTED]";
 const MAX_DEPTH = 6;
+const MAX_DECODE_PASSES = 4;
+const MAX_URL_DEPTH = 5;
 
 const SENSITIVE_KEY_PATTERNS = [
   /password/i,
@@ -40,6 +42,12 @@ const SENSITIVE_KEY_PATTERNS = [
 
 const EMAIL_KEY_PATTERN = /(^email$|recipient|mailto)/i;
 
+const SENSITIVE_QUERY_PARAM_PATTERN =
+  /^(?:key|api[_-]?key|apikey|access[_-]?token|refresh[_-]?token|id[_-]?token|token|secret|client[_-]?secret|password|passwd|pass)$/i;
+
+const REDIRECT_QUERY_PARAM_PATTERN =
+  /^(?:redirect(?:[_-]?(?:uri|url|to))?|return(?:[_-]?(?:uri|url|to))?|callback(?:[_-]?(?:uri|url))?|next|continue|goto|target|dest|destination|forward|success[_-]?url|error[_-]?url|cancel[_-]?url|post[_-]?logout[_-]?redirect[_-]?uri)$/i;
+
 const SECRET_VALUE_PATTERNS: RegExp[] = [
   /postgres(?:ql)?:\/\/[^\s"'<>]+/gi,
   /\bBearer\s+[A-Za-z0-9._\-+/=]+/gi,
@@ -59,8 +67,119 @@ function maskEmailAddress(value: string): string {
   return value.replace(EMAIL_INLINE_PATTERN, "$1***@$2");
 }
 
-function sanitizeString(value: string): string {
-  let out = value;
+function safeDecodePercent(value: string): string {
+  if (!value.includes("%")) {
+    return value;
+  }
+  try {
+    return decodeURIComponent(value);
+  } catch {
+    // Decode valid contiguous percent-encoded UTF-8 sequences individually
+    // so a malformed byte elsewhere in the string cannot bypass inspection.
+    return value.replace(/(?:%[0-9A-Fa-f]{2})+/g, (segment) => {
+      try {
+        return decodeURIComponent(segment);
+      } catch {
+        return segment;
+      }
+    });
+  }
+}
+
+function decodeParamName(rawName: string): { name: string; exhausted: boolean } {
+  let current = rawName;
+  for (let i = 0; i < MAX_DECODE_PASSES; i++) {
+    const next = safeDecodePercent(current);
+    if (next === current) {
+      return { name: current.trim(), exhausted: false };
+    }
+    current = next;
+  }
+  return {
+    name: current.trim(),
+    exhausted: safeDecodePercent(current) !== current,
+  };
+}
+
+function sanitizeRedirectParam(
+  rawVal: string,
+  urlDepth: number
+): { value: string; changed: boolean } {
+  if (urlDepth >= MAX_URL_DEPTH) {
+    const stillEncoded = safeDecodePercent(rawVal) !== rawVal;
+    if (stillEncoded || /[?=:]/.test(rawVal) || /%3[afd]/i.test(rawVal)) {
+      return { value: REDACTED, changed: true };
+    }
+    return { value: rawVal, changed: false };
+  }
+
+  // If rawVal already contains an unencoded '?', inspect it as-is first to
+  // preserve nested parameter encoding boundaries.
+  if (rawVal.includes("?")) {
+    const sanitized = sanitizeStringInternal(rawVal, urlDepth + 1);
+    return sanitized !== rawVal
+      ? { value: sanitized, changed: true }
+      : { value: rawVal, changed: false };
+  }
+
+  const decoded = safeDecodePercent(rawVal);
+  if (decoded === rawVal) {
+    const sanitized = sanitizeStringInternal(rawVal, urlDepth + 1);
+    return sanitized !== rawVal
+      ? { value: sanitized, changed: true }
+      : { value: rawVal, changed: false };
+  }
+
+  if (decoded.includes("?")) {
+    const sanitized = sanitizeStringInternal(decoded, urlDepth + 1);
+    return sanitized !== decoded
+      ? { value: sanitized, changed: true }
+      : { value: rawVal, changed: false };
+  }
+
+  const nested = sanitizeRedirectParam(decoded, urlDepth + 1);
+  return nested.changed ? nested : { value: rawVal, changed: false };
+}
+
+function sanitizeQueryStrings(value: string, urlDepth: number): string {
+  if (!value.includes("?")) {
+    return value;
+  }
+  // Local /g RegExp avoids shared mutable lastIndex corruption across recursive calls.
+  const queryStringPattern = /\?([^#\s"'<>]+)/g;
+  return value.replace(queryStringPattern, (fullMatch, queryBody: string) => {
+    const parts = queryBody.split("&");
+    let modified = false;
+    const sanitizedParts = parts.map((part) => {
+      const eqIdx = part.indexOf("=");
+      if (eqIdx === -1) {
+        return part;
+      }
+      const rawKey = part.slice(0, eqIdx);
+      const rawVal = part.slice(eqIdx + 1);
+      if (rawVal === "") {
+        return part;
+      }
+      const { name: decodedName, exhausted } = decodeParamName(rawKey);
+      if (exhausted || SENSITIVE_QUERY_PARAM_PATTERN.test(decodedName)) {
+        modified = true;
+        return `${rawKey}=${REDACTED}`;
+      }
+      if (REDIRECT_QUERY_PARAM_PATTERN.test(decodedName)) {
+        const result = sanitizeRedirectParam(rawVal, urlDepth);
+        if (result.changed) {
+          modified = true;
+          return `${rawKey}=${result.value}`;
+        }
+      }
+      return part;
+    });
+    return modified ? `?${sanitizedParts.join("&")}` : fullMatch;
+  });
+}
+
+function sanitizeStringInternal(value: string, urlDepth: number): string {
+  let out = sanitizeQueryStrings(value, urlDepth);
   for (const pattern of SECRET_VALUE_PATTERNS) {
     out = out.replace(pattern, (match, prefix?: string) => {
       if (typeof prefix === "string" && match.startsWith(prefix)) {
@@ -70,6 +189,10 @@ function sanitizeString(value: string): string {
     });
   }
   return maskEmailAddress(out);
+}
+
+function sanitizeString(value: string): string {
+  return sanitizeStringInternal(value, 0);
 }
 
 function isSensitiveKey(key: string): boolean {
