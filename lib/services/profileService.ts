@@ -126,6 +126,15 @@ export async function updateUserProfileAtomic(
     );
   }
 
+  if (input.academicField !== undefined) {
+    if (typeof input.academicField !== "string" || !input.academicField.trim()) {
+      throw new ProfileValidationError(
+        "INVALID_ACADEMIC_FIELD",
+        "Academic field cannot be empty or whitespace."
+      );
+    }
+  }
+
   let requestedSlugs: string[] | undefined;
   if (input.interestSlugs !== undefined) {
     if (!Array.isArray(input.interestSlugs)) {

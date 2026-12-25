@@ -14,17 +14,21 @@ import {
 import { discoverPapersForUser } from "../discoveryService";
 import { buildResearchDigest } from "../../email/digestBuilder";
 import {
+  extractValidProviderMessageId,
   isIdempotencyKeyUniqueError,
   sendResearchDigest,
   sendTestEmail,
+  TEST_EMAIL_BLOCKING_WINDOW_MS,
+  TEST_EMAIL_COOLDOWN_MS,
   type ResendLikeClient,
 } from "../../email/service";
+import { mapEmailDeliveryResultToHttp } from "../../email/httpStatus";
 import { normalizeAndValidateRecipientEmail } from "../../email/recipient";
 import { ProfileUpdateSchema } from "../../validations";
-import type { Logger } from "../../logger";
+import { createLogger, type Logger } from "../../logger";
 import { prisma as globalPrisma } from "../../prisma";
 import type { PrismaClient } from "@prisma/client";
-import type { ResearchDigestData } from "../../email/types";
+import type { EmailDeliveryResult, ResearchDigestData } from "../../email/types";
 
 function assert(condition: boolean, message: string) {
   if (!condition) {
@@ -210,6 +214,7 @@ interface FakeDeliveryRow {
   paperIds: unknown;
   error: string | null;
   sentAt: Date | null;
+  createdAt?: Date;
 }
 
 function makeFakeEmailDb(options?: {
@@ -280,6 +285,26 @@ function makeFakeEmailDb(options?: {
         }
         return rows.find((r) => r.id === where.id) ?? null;
       },
+      async findMany({
+        where,
+        take,
+      }: {
+        where?: { userId?: string; emailType?: string };
+        take?: number;
+      } = {}) {
+        const filtered = rows
+          .filter((r) => {
+            if (where?.userId !== undefined && r.userId !== where.userId) return false;
+            if (where?.emailType !== undefined && r.emailType !== where.emailType) return false;
+            return true;
+          })
+          .sort((a, b) => {
+            const ta = a.createdAt instanceof Date ? a.createdAt.getTime() : 0;
+            const tb = b.createdAt instanceof Date ? b.createdAt.getTime() : 0;
+            return tb - ta;
+          });
+        return typeof take === "number" ? filtered.slice(0, take) : filtered;
+      },
       async create({ data }: { data: Omit<FakeDeliveryRow, "id" | "providerMessageId" | "error" | "sentAt"> }) {
         createCalls.count++;
         if (options?.failCreate) throw options.failCreate;
@@ -302,6 +327,7 @@ function makeFakeEmailDb(options?: {
           paperIds: data.paperIds ?? [],
           error: null,
           sentAt: null,
+          createdAt: data.createdAt ?? new Date(),
         };
         rows.push(created);
         return { ...created };
@@ -382,6 +408,8 @@ function makeFakeResend(behavior?: {
   error?: { message?: string; name?: string; statusCode?: number };
   throwError?: Error;
   id?: string;
+  rawResponse?: unknown;
+  hasRawResponse?: boolean;
   onSend?: () => Promise<void>;
 }) {
   const sent: Array<{ to: string; from: string; subject: string; idempotencyKey?: string }> = [];
@@ -398,6 +426,7 @@ function makeFakeResend(behavior?: {
           await behavior.onSend();
         }
         if (behavior?.throwError) throw behavior.throwError;
+        if (behavior?.hasRawResponse) return behavior.rawResponse;
         if (behavior?.error) return { data: null, error: behavior.error };
         return { data: { id: behavior?.id ?? "resend_msg_123" }, error: null };
       },
@@ -987,10 +1016,423 @@ async function runTests() {
     "Still trims benign spaces and lowercases valid recipient"
   );
 
-  console.log("✔ All P0-4.5 Remediation & Service Hardening unit tests passed successfully!\n");
+  // =========================================================================
+  // 4. P0-4.7 TARGETED REMEDIATION REGRESSION TESTS (A-F)
+  // =========================================================================
+  console.log("  Testing P0-4.7 malformed provider responses, test-email retries, real logger, HTTP mapping, and validation...");
+
+  // A. Malformed provider acceptance responses NEVER become SENT
+  const malformedResponses: Array<{ label: string; value: unknown }> = [
+    { label: "{ data: null, error: null }", value: { data: null, error: null } },
+    { label: "{ data: {}, error: null }", value: { data: {}, error: null } },
+    { label: "missing data", value: { error: null } },
+    { label: "empty string data.id", value: { data: { id: "" }, error: null } },
+    { label: "whitespace data.id", value: { data: { id: "   " }, error: null } },
+    { label: "control char data.id", value: { data: { id: "msg\r\n123" }, error: null } },
+    { label: "non-object null", value: null },
+    { label: "array response", value: ["bad"] },
+    { label: "primitive string", value: "ok" },
+  ];
+  for (const sample of malformedResponses) {
+    assert(extractValidProviderMessageId(sample.value) === null, `extractValidProviderMessageId rejects ${sample.label}`);
+
+    const dDb = makeFakeEmailDb();
+    const dRes = await sendResearchDigest(
+      "u1",
+      { verifiedRecipientEmail: "ada@example.edu", idempotencyKey: "malformed-d" },
+      {
+        db: dDb.db,
+        resendClient: makeFakeResend({ hasRawResponse: true, rawResponse: sample.value }).client,
+        buildDigest: stubDigest,
+        senderFrom: "PS <a@b.c>",
+      }
+    );
+    assert(
+      !dRes.success && dRes.status === "UNCERTAIN" && dRes.code === "PROVIDER_MALFORMED_RESPONSE",
+      `Digest rejects malformed response (${sample.label}) as UNCERTAIN`
+    );
+    assert(dDb.rows[0]?.status === "UNCERTAIN", `Digest DB row is UNCERTAIN for ${sample.label}`);
+
+    const tDb = makeFakeEmailDb();
+    const tRes = await sendTestEmail(
+      "u1",
+      "ada@example.edu",
+      "Ada",
+      {
+        db: tDb.db,
+        resendClient: makeFakeResend({ hasRawResponse: true, rawResponse: sample.value }).client,
+        senderFrom: "PS <a@b.c>",
+        appUrl: "https://paperscout.example.com",
+      }
+    );
+    assert(
+      !tRes.success && tRes.status === "UNCERTAIN" && tRes.code === "PROVIDER_MALFORMED_RESPONSE",
+      `Test email rejects malformed response (${sample.label}) as UNCERTAIN`
+    );
+    assert(tDb.rows[0]?.status === "UNCERTAIN", `Test email DB row is UNCERTAIN for ${sample.label}`);
+  }
+
+  // Malformed response with failing status persistence MUST NOT falsely report SENT
+  {
+    const persistFailDb = makeFakeEmailDb({ failUpdateMany: new Error("DB write error") });
+    const res = await sendResearchDigest(
+      "u1",
+      { verifiedRecipientEmail: "ada@example.edu", idempotencyKey: "malformed-persist-fail" },
+      {
+        db: persistFailDb.db,
+        resendClient: makeFakeResend({ hasRawResponse: true, rawResponse: { data: null, error: null } }).client,
+        buildDigest: stubDigest,
+        senderFrom: "PS <a@b.c>",
+      }
+    );
+    assert(
+      !res.success && res.status === "UNCERTAIN" && res.code === "PROVIDER_FAILURE_STATUS_UNPERSISTED",
+      "Malformed response + failed status persistence returns UNCERTAIN"
+    );
+  }
+
+  // Valid acceptance response with non-empty data.id still transitions to SENT
+  {
+    const validDb = makeFakeEmailDb();
+    const res = await sendTestEmail(
+      "u1",
+      "ada@example.edu",
+      "Ada",
+      {
+        db: validDb.db,
+        resendClient: makeFakeResend({ id: "re_msg_valid_99" }).client,
+        senderFrom: "PS <a@b.c>",
+        appUrl: "https://paperscout.example.com",
+      }
+    );
+    assert(res.success && res.status === "SENT" && res.providerMessageId === "re_msg_valid_99", "Valid test email acceptance produces SENT");
+  }
+
+  // B. Test-email cross-request retry deduplication, cooldown, blocking window, isolation, and concurrency
+  {
+    const t0 = Date.UTC(2026, 11, 25, 12, 0, 0);
+
+    // 1. Two separate requests in same window share deterministic idempotency key (no duplicate send)
+    const retryDb = makeFakeEmailDb();
+    const retryResend = makeFakeResend({ id: "test_sent_1" });
+    const first = await sendTestEmail("u1", "ada@example.edu", "Ada", {
+      db: retryDb.db,
+      resendClient: retryResend.client,
+      senderFrom: "PS <a@b.c>",
+      appUrl: "https://paperscout.example.com",
+      now: () => t0,
+    });
+    const second = await sendTestEmail("u1", "ada@example.edu", "Ada", {
+      db: retryDb.db,
+      resendClient: retryResend.client,
+      senderFrom: "PS <a@b.c>",
+      appUrl: "https://paperscout.example.com",
+      now: () => t0 + 30_000,
+    });
+    assert(first.success && first.status === "SENT", "First test email succeeds");
+    assert(second.status === "SENT" && second.code === "ALREADY_SENT", "Retry in same window deduplicated as ALREADY_SENT");
+    assert(retryResend.sent.length === 1, "Provider called strictly once across retries in same window");
+    assert(
+      Boolean(retryResend.sent[0].idempotencyKey?.startsWith("test-email/u1/window/")),
+      "Uses deterministic bucketed window key"
+    );
+
+    // 2. First attempt ending UNCERTAIN blocks retry both in same window AND in next window (<24h)
+    const uncDb = makeFakeEmailDb();
+    const uncResend = makeFakeResend({ throwError: new Error("timeout") });
+    const unc1 = await sendTestEmail("u1", "ada@example.edu", "Ada", {
+      db: uncDb.db,
+      resendClient: uncResend.client,
+      senderFrom: "PS <a@b.c>",
+      appUrl: "https://paperscout.example.com",
+      now: () => t0,
+    });
+    const unc2Same = await sendTestEmail("u1", "ada@example.edu", "Ada", {
+      db: uncDb.db,
+      resendClient: uncResend.client,
+      senderFrom: "PS <a@b.c>",
+      appUrl: "https://paperscout.example.com",
+      now: () => t0 + 60_000,
+    });
+    const unc3NextBucket = await sendTestEmail("u1", "ada@example.edu", "Ada", {
+      db: uncDb.db,
+      resendClient: uncResend.client,
+      senderFrom: "PS <a@b.c>",
+      appUrl: "https://paperscout.example.com",
+      now: () => t0 + TEST_EMAIL_COOLDOWN_MS + 10_000,
+    });
+    assert(unc1.status === "UNCERTAIN" && unc2Same.status === "UNCERTAIN" && unc3NextBucket.status === "UNCERTAIN", "UNCERTAIN test email blocks retries across windows");
+    assert(unc3NextBucket.code === "TEST_EMAIL_UNCERTAIN_ATTEMPT", "Cross-window block reports TEST_EMAIL_UNCERTAIN_ATTEMPT");
+    assert(uncResend.sent.length === 1, "Provider NOT retried after UNCERTAIN attempt");
+
+    // 3. Existing PENDING attempt blocks new send even across bucket boundary
+    const pendingDb = makeFakeEmailDb({
+      existingByKey: [
+        {
+          id: "pending-test-1",
+          userId: "u1",
+          emailType: "TEST",
+          recipientEmail: "ada@example.edu",
+          status: "PENDING",
+          provider: "resend",
+          providerMessageId: null,
+          idempotencyKey: "test-email/u1/window/prior",
+          paperIds: [],
+          error: null,
+          sentAt: null,
+          createdAt: new Date(t0),
+        },
+      ],
+    });
+    const pendingResend = makeFakeResend();
+    const pendingRes = await sendTestEmail("u1", "ada@example.edu", "Ada", {
+      db: pendingDb.db,
+      resendClient: pendingResend.client,
+      senderFrom: "PS <a@b.c>",
+      appUrl: "https://paperscout.example.com",
+      now: () => t0 + TEST_EMAIL_COOLDOWN_MS + 5_000,
+    });
+    assert(pendingRes.status === "PENDING_CONFLICT" && pendingRes.code === "TEST_EMAIL_ACTIVE_ATTEMPT", "Existing PENDING test blocks new send");
+    assert(pendingResend.sent.length === 0, "Provider not called while PENDING test exists");
+
+    // 4. Existing SENT inside cooldown (different window bucket) -> TEST_EMAIL_COOLDOWN; after cooldown -> allowed
+    const cooldownSentAt = t0 + TEST_EMAIL_COOLDOWN_MS - 10_000;
+    const cooldownDb = makeFakeEmailDb({
+      existingByKey: [
+        {
+          id: "sent-test-1",
+          userId: "u1",
+          emailType: "TEST",
+          recipientEmail: "ada@example.edu",
+          status: "SENT",
+          provider: "resend",
+          providerMessageId: "m-old",
+          idempotencyKey: "test-email/u1/window/old",
+          paperIds: [],
+          error: null,
+          sentAt: new Date(cooldownSentAt),
+          createdAt: new Date(cooldownSentAt),
+        },
+      ],
+    });
+    const cooldownResend = makeFakeResend({ id: "m-new" });
+    const insideCooldown = await sendTestEmail("u1", "ada@example.edu", "Ada", {
+      db: cooldownDb.db,
+      resendClient: cooldownResend.client,
+      senderFrom: "PS <a@b.c>",
+      appUrl: "https://paperscout.example.com",
+      now: () => cooldownSentAt + 30_000,
+    });
+    assert(
+      !insideCooldown.success && insideCooldown.code === "TEST_EMAIL_COOLDOWN" && cooldownResend.sent.length === 0,
+      "Recent SENT inside cooldown blocks new send with TEST_EMAIL_COOLDOWN"
+    );
+
+    const afterCooldown = await sendTestEmail("u1", "ada@example.edu", "Ada", {
+      db: cooldownDb.db,
+      resendClient: cooldownResend.client,
+      senderFrom: "PS <a@b.c>",
+      appUrl: "https://paperscout.example.com",
+      now: () => cooldownSentAt + TEST_EMAIL_COOLDOWN_MS + 1_000,
+    });
+    assert(afterCooldown.success && afterCooldown.status === "SENT" && cooldownResend.sent.length === 1, "New test email allowed after cooldown elapses");
+
+    // 5. Isolation between two different users (u1 UNCERTAIN does not block u2)
+    const user2Res = await sendTestEmail("u2", "grace@example.edu", "Grace", {
+      db: uncDb.db,
+      resendClient: makeFakeResend({ id: "u2-msg" }).client,
+      senderFrom: "PS <a@b.c>",
+      appUrl: "https://paperscout.example.com",
+      now: () => t0 + 1_000,
+    });
+    assert(user2Res.success && user2Res.status === "SENT" && user2Res.providerMessageId === "u2-msg", "Different user is NOT blocked by u1 UNCERTAIN test");
+    assert(TEST_EMAIL_BLOCKING_WINDOW_MS > TEST_EMAIL_COOLDOWN_MS, "Blocking window exceeds cooldown window");
+
+    // 6. Concurrent test-email requests racing in same window invoke provider strictly once
+    let tEntered = 0;
+    let releaseT!: () => void;
+    const tBarrier = new Promise<void>((resolve) => {
+      releaseT = resolve;
+    });
+    const raceDb = makeFakeEmailDb({
+      onLookupBarrier: async () => {
+        tEntered++;
+        if (tEntered === 2) releaseT();
+        if (tEntered <= 2) await tBarrier;
+      },
+    });
+    const raceResend = makeFakeResend({ id: "race-test-1" });
+    const [tr1, tr2] = await Promise.all([
+      sendTestEmail("u1", "ada@example.edu", "Ada", {
+        db: raceDb.db,
+        resendClient: raceResend.client,
+        senderFrom: "PS <a@b.c>",
+        appUrl: "https://paperscout.example.com",
+        now: () => t0,
+      }),
+      sendTestEmail("u1", "ada@example.edu", "Ada", {
+        db: raceDb.db,
+        resendClient: raceResend.client,
+        senderFrom: "PS <a@b.c>",
+        appUrl: "https://paperscout.example.com",
+        now: () => t0,
+      }),
+    ]);
+    assert(raceResend.sent.length === 1, "Concurrent test email race invokes provider strictly once");
+    assert([tr1.status, tr2.status].includes("SENT"), "Concurrent test email winner reports SENT");
+  }
+
+  // C. Real createLogger() test for discovery logging (malicious name, code, message, URL, arbitrary param, hostname, stack, nested cause)
+  {
+    const emitted: string[] = [];
+    const realLogger = createLogger("discovery.service", {
+      sink: (_level, line) => {
+        emitted.push(line);
+      },
+    });
+    const discDb = makeFakeEmailDb();
+    const maliciousErr = Object.assign(
+      new Error(
+        "GET https://internal-openalex.corp.local/works?custom_secret=SUPERSECRET99&api_key=RAWKEY failed ada@example.edu"
+      ),
+      {
+        name: "EvilName\nBearer eyJhbGciOi.fake.token",
+        code: "BAD_CODE\r\npassword=Hunter2",
+        stack: "EvilStack at /secret/internal/path.ts:42:9\nhttps://internal-db.corp.local:5432",
+        cause: new Error("nested postgres://admin:secretpw@internal-db.corp.local/prod"),
+      }
+    );
+    await discoverPapersForUser(
+      { prismaUserId: "u1", resultsPerInterest: 5 },
+      {
+        db: discDb.db,
+        logger: realLogger,
+        searchWorks: async () => {
+          throw maliciousErr;
+        },
+      }
+    );
+    assert(emitted.length === 1, "Real logger emitted exactly one discovery error line");
+    const line = emitted[0];
+    for (const forbidden of [
+      "EvilName",
+      "eyJhbGciOi",
+      "BAD_CODE",
+      "Hunter2",
+      "SUPERSECRET99",
+      "RAWKEY",
+      "internal-openalex.corp.local",
+      "internal-db.corp.local",
+      "EvilStack",
+      "secretpw",
+      "ada@example.edu",
+      "postgres://",
+    ]) {
+      assert(!line.includes(forbidden), `Real logger output must NOT contain "${forbidden}"`);
+    }
+    assert(line.includes("DISCOVERY_INTEREST_FAILED"), "Real logger preserves stable errorCode");
+    assert(line.includes("power-systems"), "Real logger preserves sanitized interestSlug");
+  }
+
+  // D. Exact HTTP status mapping table via shared mapper
+  {
+    const base: EmailDeliveryResult = {
+      success: false,
+      status: "FAILED",
+      provider: "resend",
+      papersIncluded: 0,
+    };
+    const expectations: Array<[EmailDeliveryResult, number, boolean]> = [
+      [{ ...base, code: "INVALID_USER_ID" }, 400, false],
+      [{ ...base, code: "INVALID_IDEMPOTENCY_KEY" }, 400, false],
+      [{ ...base, code: "INVALID_RECIPIENT" }, 400, false],
+      [{ ...base, success: true, status: "SKIPPED", code: "DIGEST_OPTED_OUT" }, 409, false],
+      [{ ...base, code: "TEST_EMAIL_COOLDOWN" }, 429, false],
+      [{ ...base, code: "PROVIDER_NOT_CONFIGURED" }, 503, false],
+      [{ ...base, code: "OPT_OUT_CHECK_FAILED" }, 503, false],
+      [{ ...base, code: "IDEMPOTENCY_CHECK_FAILED" }, 503, false],
+      [{ ...base, code: "DELIVERY_RECORD_CREATE_FAILED" }, 503, false],
+      [{ ...base, status: "PENDING_CONFLICT", code: "TEST_EMAIL_ACTIVE_ATTEMPT" }, 409, false],
+      [{ ...base, code: "PREVIOUS_DELIVERY_FAILED" }, 409, false],
+      [{ ...base, status: "UNCERTAIN", code: "PROVIDER_OUTCOME_UNCERTAIN" }, 502, false],
+      [{ ...base, status: "UNCERTAIN", code: "PROVIDER_MALFORMED_RESPONSE" }, 502, false],
+      [{ ...base, status: "UNCERTAIN", code: "STATUS_UPDATE_FAILED_AFTER_ACCEPTANCE" }, 502, false],
+      [{ ...base, code: "PROVIDER_SEND_FAILED" }, 502, false],
+      [{ ...base, success: true, status: "SENT", providerMessageId: "m1" }, 200, true],
+      [{ ...base, success: true, status: "SENT", code: "ALREADY_SENT", providerMessageId: "m1" }, 200, true],
+      [{ ...base, success: true, status: "SKIPPED", code: "DIGEST_SKIPPED" }, 200, true],
+      [{ ...base, success: true, status: "SKIPPED", code: "SIMULATED_MOCK_PROVIDER" }, 200, true],
+    ];
+    for (const [input, expectedStatus, expectedSuccess] of expectations) {
+      const mapped = mapEmailDeliveryResultToHttp(input, "fallback");
+      assert(
+        mapped.status === expectedStatus && mapped.body.success === expectedSuccess,
+        `HTTP mapping for ${input.code ?? input.status} -> ${expectedStatus} (success=${expectedSuccess}), got ${mapped.status} (success=${mapped.body.success})`
+      );
+    }
+  }
+
+  // E. Whitespace-only academicField rejected at profile service layer before opening transaction
+  {
+    for (const badField of ["", "   ", "\t\n"]) {
+      const fDb = makeTransactionalFakeDb(BASE_PROFILE_STATE);
+      let threw = false;
+      try {
+        await updateUserProfileAtomic("user-1", { academicField: badField }, fDb.db);
+      } catch (err) {
+        threw = err instanceof ProfileValidationError && err.code === "INVALID_ACADEMIC_FIELD";
+      }
+      assert(threw && fDb.txCalls === 0, `Rejects empty/whitespace academicField (${JSON.stringify(badField)}) before tx`);
+    }
+  }
+
+  // F. userId path separators, reserved custom key prefixes, and providerName consistency
+  {
+    const fDb = makeFakeEmailDb();
+    const fResend = makeFakeResend({ id: "ok-1" });
+    for (const badUid of ["u1/u2", "u1\\u2"]) {
+      const r = await sendResearchDigest(
+        badUid,
+        { verifiedRecipientEmail: "ada@example.edu" },
+        { db: fDb.db, resendClient: fResend.client, buildDigest: stubDigest }
+      );
+      assert(!r.success && r.code === "INVALID_USER_ID", `Rejects path separator in userId (${badUid})`);
+    }
+    for (const reservedKey of [
+      "research-digest/u1/2026-12-25",
+      "test-email/u1/window/123",
+      "../escape",
+    ]) {
+      const r = await sendResearchDigest(
+        "u1",
+        { verifiedRecipientEmail: "ada@example.edu", idempotencyKey: reservedKey },
+        { db: fDb.db, resendClient: fResend.client, buildDigest: stubDigest }
+      );
+      assert(!r.success && r.code === "INVALID_IDEMPOTENCY_KEY", `Rejects reserved/traversal custom key (${reservedKey})`);
+    }
+
+    const mockProvDb = makeFakeEmailDb();
+    const mockProvRes = await sendResearchDigest(
+      "u1",
+      { verifiedRecipientEmail: "ada@example.edu", idempotencyKey: "prov-consistent" },
+      {
+        db: mockProvDb.db,
+        resendClient: makeFakeResend({ id: "m-consistent" }).client,
+        resendConfigured: false,
+        buildDigest: stubDigest,
+        senderFrom: "PS <a@b.c>",
+      }
+    );
+    assert(
+      mockProvDb.rows[0]?.provider === "mock" && mockProvRes.provider === "mock",
+      "Persisted and returned providerName remain consistent when resendConfigured=false"
+    );
+  }
+
+  console.log("✔ All P0-4.5 / P0-4.7 Remediation & Service Hardening unit tests passed successfully!\n");
 }
 
 runTests().catch((err) => {
-  console.error("P0-4.5 Remediation Tests Failed:", err);
+  console.error("P0-4.5 / P0-4.7 Remediation Tests Failed:", err);
   process.exit(1);
 });

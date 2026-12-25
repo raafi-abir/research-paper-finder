@@ -238,11 +238,13 @@ function redactValue(
     }
     seen.add(value);
     const errorRecord: Record<string, unknown> = {
-      name: value.name,
+      name: sanitizeString(value.name),
       message: sanitizeString(value.message),
     };
     const code = (value as { code?: unknown }).code;
-    if (typeof code === "string" || typeof code === "number") {
+    if (typeof code === "string") {
+      errorRecord.code = sanitizeString(code);
+    } else if (typeof code === "number") {
       errorRecord.code = code;
     }
     if (process.env.NODE_ENV !== "production" && value.stack) {
@@ -299,7 +301,8 @@ function emitLog(
   level: LogLevel,
   message: string,
   baseContext: LogContext,
-  meta?: Record<string, unknown>
+  meta?: Record<string, unknown>,
+  sink?: LogSink
 ): void {
   if (LEVEL_PRIORITY[level] < LEVEL_PRIORITY[getActiveLogLevel()]) {
     return;
@@ -344,6 +347,10 @@ function emitLog(
       meta: "[UNSERIALIZABLE]",
     });
   }
+  if (sink) {
+    sink(level, serialized);
+    return;
+  }
   if (level === "error") {
     console.error(serialized);
   } else if (level === "warn") {
@@ -351,6 +358,12 @@ function emitLog(
   } else {
     console.log(serialized);
   }
+}
+
+export type LogSink = (level: LogLevel, serializedLine: string) => void;
+
+export interface CreateLoggerOptions {
+  sink?: LogSink;
 }
 
 export interface Logger {
@@ -361,16 +374,20 @@ export interface Logger {
   child: (childContext: LogContext) => Logger;
 }
 
-export function createLogger(context: string | LogContext = {}): Logger {
+export function createLogger(
+  context: string | LogContext = {},
+  options?: CreateLoggerOptions
+): Logger {
   const baseContext: LogContext =
     typeof context === "string" ? { scope: context } : { ...context };
+  const sink = options?.sink;
 
   return {
-    debug: (message, meta) => emitLog("debug", message, baseContext, meta),
-    info: (message, meta) => emitLog("info", message, baseContext, meta),
-    warn: (message, meta) => emitLog("warn", message, baseContext, meta),
-    error: (message, meta) => emitLog("error", message, baseContext, meta),
-    child: (childContext) => createLogger({ ...baseContext, ...childContext }),
+    debug: (message, meta) => emitLog("debug", message, baseContext, meta, sink),
+    info: (message, meta) => emitLog("info", message, baseContext, meta, sink),
+    warn: (message, meta) => emitLog("warn", message, baseContext, meta, sink),
+    error: (message, meta) => emitLog("error", message, baseContext, meta, sink),
+    child: (childContext) => createLogger({ ...baseContext, ...childContext }, options),
   };
 }
 

@@ -646,6 +646,43 @@ export function createMockPrismaClient() {
     },
 
     researchProfile: {
+      findUnique: async ({ where }: QueryArgs) => {
+        const existing = store.profiles.find(
+          (item) =>
+            (where?.id !== undefined && item.id === where.id) ||
+            (where?.userId !== undefined && item.userId === where.userId)
+        );
+        return existing ? { ...existing } : null;
+      },
+      create: async ({ data }: CreateArgs) => {
+        const created: MockResearchProfile = {
+          id: typeof data.id === "string" ? data.id : uuid(),
+          userId: String(data.userId ?? ""),
+          academicField: String(data.academicField ?? ""),
+          researchLevel: typeof data.researchLevel === "string" ? data.researchLevel : "GRADUATE",
+          researchContext: typeof data.researchContext === "string" ? data.researchContext : null,
+          researchGoals: data.researchGoals ?? [],
+          deliveryFrequency:
+            typeof data.deliveryFrequency === "string" ? data.deliveryFrequency : "EVERY_3_DAYS",
+          papersPerDigest: typeof data.papersPerDigest === "number" ? data.papersPerDigest : 5,
+          emailDigestEnabled:
+            typeof data.emailDigestEnabled === "boolean" ? data.emailDigestEnabled : true,
+          createdAt: new Date(),
+          updatedAt: new Date(),
+        };
+        store.profiles.push(created);
+        return { ...created };
+      },
+      update: async ({ where, data }: UpdateArgs) => {
+        const existing = store.profiles.find(
+          (item) =>
+            (where?.id !== undefined && item.id === where.id) ||
+            (where?.userId !== undefined && item.userId === where.userId)
+        );
+        if (!existing) throw new Error(`ResearchProfile not found`);
+        Object.assign(existing, data, { updatedAt: new Date() });
+        return { ...existing };
+      },
       upsert: async ({ where, update, create }: UpsertArgs) => {
         const existing = store.profiles.find(
           (item) =>
@@ -902,6 +939,16 @@ export function createMockPrismaClient() {
         Object.assign(existing, data, { updatedAt: new Date() });
         return { ...existing };
       },
+      updateMany: async ({ where, data }: UpdateArgs) => {
+        let count = 0;
+        for (const existing of store.emailDeliveries) {
+          if (matchesObjectWhere(existing, where)) {
+            Object.assign(existing, data, { updatedAt: new Date() });
+            count++;
+          }
+        }
+        return { count };
+      },
     },
 
     userPaperDelivery: {
@@ -952,6 +999,15 @@ export function createMockPrismaClient() {
       },
     },
 
+    $transaction: async <T>(fn: (tx: Record<string, unknown>) => Promise<T>): Promise<T> => {
+      const snapshot = structuredClone(store);
+      try {
+        return await fn(mock as Record<string, unknown>);
+      } catch (err) {
+        Object.assign(store, snapshot);
+        throw err;
+      }
+    },
     $disconnect: async () => {},
     $connect: async () => {},
   };

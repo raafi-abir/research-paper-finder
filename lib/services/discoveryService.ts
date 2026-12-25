@@ -6,6 +6,32 @@ import { mapOpenAlexWorkToNormalizedPaper } from "@/lib/openalex/mapper";
 import { ProfileNotFoundError } from "./errors";
 
 const defaultDiscoveryLogger = createLogger("discovery.service");
+const SAFE_DIAGNOSTIC_TOKEN = /^[A-Za-z0-9_.-]{1,64}$/;
+
+function sanitizeDiagnosticToken(raw: unknown, fallback = "UNKNOWN_ERROR"): string {
+  if (typeof raw === "string" && SAFE_DIAGNOSTIC_TOKEN.test(raw)) {
+    return raw;
+  }
+  return fallback;
+}
+
+function extractSafeErrorCode(err: unknown): string | undefined {
+  if (!err || typeof err !== "object") return undefined;
+  const record = err as { code?: unknown; status?: unknown; statusCode?: unknown };
+  if (typeof record.code === "string" && SAFE_DIAGNOSTIC_TOKEN.test(record.code)) {
+    return record.code;
+  }
+  const numericStatus =
+    typeof record.statusCode === "number"
+      ? record.statusCode
+      : typeof record.status === "number"
+      ? record.status
+      : undefined;
+  if (numericStatus !== undefined && Number.isInteger(numericStatus) && numericStatus >= 100 && numericStatus <= 599) {
+    return `HTTP_${numericStatus}`;
+  }
+  return undefined;
+}
 
 export const MIN_RESULTS_PER_INTEREST = 1;
 export const MAX_RESULTS_PER_INTEREST = 20;
@@ -202,13 +228,20 @@ export async function discoverPapersForUser(
         });
       }
     } catch (err: unknown) {
-      // Never expose raw provider URLs, Prisma errors, or secrets in client-facing summaries.
+      // Never log or expose raw error objects, messages, URLs, hostnames, stacks, or secrets.
+      const safeErrorName =
+        err instanceof Error
+          ? sanitizeDiagnosticToken(err.name, "Error")
+          : sanitizeDiagnosticToken(typeof err, "UNKNOWN_ERROR");
+      const safeUpstreamCode = extractSafeErrorCode(err);
+
       discoveryLogger.error("Error discovering papers for interest", {
         operation: "discoverPapersForUser",
         userId: prismaUserId,
-        interestSlug: interest.slug,
-        errorName: err instanceof Error ? err.name : typeof err,
-        error: err,
+        interestSlug: sanitizeDiagnosticToken(interest.slug, "unknown-interest"),
+        errorCode: "DISCOVERY_INTEREST_FAILED",
+        errorName: safeErrorName,
+        ...(safeUpstreamCode ? { upstreamCode: safeUpstreamCode } : {}),
       });
       summary.errors.push({
         interest: interest.name,

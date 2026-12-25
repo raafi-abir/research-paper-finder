@@ -1,7 +1,8 @@
-import { NextRequest, NextResponse } from "next/server";
+import { NextRequest } from "next/server";
 import { z } from "zod";
 import { prisma } from "@/lib/prisma";
 import { sendResearchDigest } from "@/lib/email/service";
+import { mapEmailDeliveryToHttpResponse } from "@/lib/email/httpStatus";
 import { InvalidRecipientError, ProfileNotFoundError } from "@/lib/services/errors";
 import { createLogger } from "@/lib/logger";
 import {
@@ -51,26 +52,10 @@ export async function POST(request: NextRequest) {
       maxPapers: parsed.data.maxPapers,
     });
 
-    const httpStatus =
-      result.code === "PROVIDER_NOT_CONFIGURED"
-        ? 503
-        : result.status === "PENDING_CONFLICT"
-        ? 409
-        : result.status === "UNCERTAIN" || result.status === "FAILED"
-        ? 502
-        : 200;
-
-    return NextResponse.json(
-      {
-        success: result.success,
-        status: result.status,
-        code: result.code,
-        papersIncluded: result.papersIncluded,
-        deliveryId: result.deliveryId,
-        providerMessageId: result.providerMessageId,
-        error: result.success ? undefined : result.error ?? "Digest delivery could not be completed.",
-      },
-      { status: httpStatus }
+    return mapEmailDeliveryToHttpResponse(
+      result,
+      "Digest delivery could not be completed.",
+      { includePapersIncluded: true }
     );
   } catch (error) {
     if (error instanceof ProfileNotFoundError) {

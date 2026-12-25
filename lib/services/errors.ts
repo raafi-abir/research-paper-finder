@@ -19,12 +19,20 @@ export class ProfileUserNotFoundError extends Error {
 }
 
 export class ProfileValidationError extends Error {
-  readonly code: "INVALID_INTERESTS" | "UNKNOWN_INTEREST_SLUGS" | "INVALID_USER_ID";
+  readonly code:
+    | "INVALID_INTERESTS"
+    | "UNKNOWN_INTEREST_SLUGS"
+    | "INVALID_USER_ID"
+    | "INVALID_ACADEMIC_FIELD";
   readonly status = 400;
   readonly details?: Record<string, unknown>;
 
   constructor(
-    code: "INVALID_INTERESTS" | "UNKNOWN_INTEREST_SLUGS" | "INVALID_USER_ID",
+    code:
+      | "INVALID_INTERESTS"
+      | "UNKNOWN_INTEREST_SLUGS"
+      | "INVALID_USER_ID"
+      | "INVALID_ACADEMIC_FIELD",
     message: string,
     details?: Record<string, unknown>
   ) {
