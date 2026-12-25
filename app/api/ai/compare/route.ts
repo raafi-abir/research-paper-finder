@@ -1,45 +1,52 @@
 import { NextRequest, NextResponse } from "next/server";
+import { z } from "zod";
 import { comparePapers } from "@/lib/ai/services/paperComparisonService";
+import { createLogger } from "@/lib/logger";
+import {
+  handleApiError,
+  parseJsonBody,
+  requireAuthenticatedApiRequest,
+  ResourceIdSchema,
+  validateSameOrigin,
+} from "@/lib/auth/apiGuards";
+
+const compareLogger = createLogger("api.ai.compare");
+
+const CompareRequestSchema = z.object({
+  paperIds: z
+    .array(ResourceIdSchema)
+    .min(1, "An array of 1 to 5 paperIds is required.")
+    .max(5, "A maximum of 5 papers can be compared simultaneously.")
+    .transform((ids) => [...new Set(ids)]),
+});
 
 export async function POST(request: NextRequest) {
+  const originCheck = validateSameOrigin(request);
+  if (!originCheck.ok) {
+    return originCheck.response;
+  }
+
+  const auth = await requireAuthenticatedApiRequest();
+  if (!auth.ok) {
+    return auth.response;
+  }
+
+  const parsed = await parseJsonBody(request, CompareRequestSchema);
+  if (!parsed.ok) {
+    return parsed.response;
+  }
+
   try {
-    const body = await request.json();
-    const paperIds = body?.paperIds;
-
-    if (!Array.isArray(paperIds) || paperIds.length === 0) {
-      return NextResponse.json(
-        {
-          success: false,
-          error: "An array of 1 to 5 paperIds is required.",
-        },
-        { status: 400 }
-      );
-    }
-
-    if (paperIds.length > 5) {
-      return NextResponse.json(
-        {
-          success: false,
-          error: "A maximum of 5 papers can be compared simultaneously.",
-        },
-        { status: 400 }
-      );
-    }
-
-    const comparison = await comparePapers(paperIds);
+    const comparison = await comparePapers(parsed.data.paperIds);
 
     return NextResponse.json({
       success: true,
       comparison,
     });
   } catch (error) {
-    console.error("AI compare API error:", error);
-    return NextResponse.json(
-      {
-        success: false,
-        error: error instanceof Error ? error.message : "Failed to compare papers",
-      },
-      { status: 500 }
-    );
+    return handleApiError(compareLogger, "Failed to compare papers.", error, {
+      method: "POST",
+      paperCount: parsed.data.paperIds.length,
+    });
   }
 }

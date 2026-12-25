@@ -1,33 +1,22 @@
-import { NextRequest, NextResponse } from "next/server";
+import { NextResponse } from "next/server";
 import { prisma } from "@/lib/prisma";
+import { createLogger } from "@/lib/logger";
+import {
+  handleApiError,
+  requireAuthenticatedMappedUser,
+} from "@/lib/auth/apiGuards";
 
-export async function GET(request: NextRequest) {
+const reportsLogger = createLogger("api.reports");
+
+export async function GET() {
+  const access = await requireAuthenticatedMappedUser();
+  if (!access.ok) {
+    return access.response;
+  }
+
   try {
-    const { searchParams } = new URL(request.url);
-    const email = searchParams.get("email") || "alex.chen@university.edu";
-
-    const user = await prisma.user.findUnique({
-      where: { email },
-    });
-
-    if (!user) {
-      return NextResponse.json({
-        success: true,
-        source: "fallback",
-        reports: [
-          {
-            id: "report-1",
-            title: "PaperScout Research Digest — August 12, 2026",
-            status: "COMPLETED",
-            generatedAt: new Date().toISOString(),
-            paperCount: 3,
-          },
-        ],
-      });
-    }
-
     const reports = await prisma.report.findMany({
-      where: { userId: user.id },
+      where: { userId: access.prismaUser.id },
       include: {
         papers: {
           include: {
@@ -58,10 +47,8 @@ export async function GET(request: NextRequest) {
       })),
     });
   } catch (error) {
-    console.error("GET /api/reports error:", error);
-    return NextResponse.json(
-      { success: false, error: "Failed to fetch reports" },
-      { status: 500 }
-    );
+    return handleApiError(reportsLogger, "Failed to fetch reports.", error, {
+      method: "GET",
+    });
   }
 }

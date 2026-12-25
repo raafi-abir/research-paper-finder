@@ -1,35 +1,49 @@
 import { NextRequest, NextResponse } from "next/server";
 import { analyzePaper } from "@/lib/ai/services/paperAnalysisService";
+import { createLogger } from "@/lib/logger";
+import {
+  apiErrorResponse,
+  handleApiError,
+  requireAuthenticatedApiRequest,
+  ResourceIdSchema,
+  validateSameOrigin,
+} from "@/lib/auth/apiGuards";
+
+const analyzeLogger = createLogger("api.ai.analyze");
 
 export async function POST(
   request: NextRequest,
   context: { params: Promise<{ id: string }> }
 ) {
-  try {
-    const { id } = await context.params;
-    let forceRefresh = false;
-    try {
-      const body = await request.json();
-      if (body?.forceRefresh) forceRefresh = true;
-    } catch {
-      // Body is optional
-    }
+  const originCheck = validateSameOrigin(request);
+  if (!originCheck.ok) {
+    return originCheck.response;
+  }
 
-    const analysis = await analyzePaper(id, { forceRefresh });
+  const auth = await requireAuthenticatedApiRequest();
+  if (!auth.ok) {
+    return auth.response;
+  }
+
+  const { id } = await context.params;
+  const idValidation = ResourceIdSchema.safeParse(id);
+  if (!idValidation.success) {
+    return apiErrorResponse(400, "Invalid paper ID.", {
+      code: "INVALID_ID",
+    });
+  }
+
+  try {
+    const analysis = await analyzePaper(idValidation.data, { forceRefresh: false });
 
     return NextResponse.json({
       success: true,
-      paperId: id,
+      paperId: idValidation.data,
       ...analysis,
     });
   } catch (error) {
-    console.error("AI analyze API error:", error);
-    return NextResponse.json(
-      {
-        success: false,
-        error: error instanceof Error ? error.message : "Failed to analyze paper",
-      },
-      { status: 500 }
-    );
+    return handleApiError(analyzeLogger, "Failed to analyze paper.", error, {
+      method: "POST",
+    });
   }
 }

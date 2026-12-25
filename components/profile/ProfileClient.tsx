@@ -34,11 +34,27 @@ export function ProfileClient({ userEmail, userName }: ProfileClientProps) {
   const [deliveryFrequency, setDeliveryFrequency] = useState<string>("EVERY_3_DAYS");
   const [papersPerDigest, setPapersPerDigest] = useState<number>(5);
   const [emailDigestEnabled, setEmailDigestEnabled] = useState<boolean>(true);
-  const [email, setEmail] = useState<string>(userEmail);
   const [isSendingTest, setIsSendingTest] = useState<boolean>(false);
   const [testEmailStatus, setTestEmailStatus] = useState<{ type: "success" | "error"; text: string } | null>(null);
+  const [saveError, setSaveError] = useState<string | null>(null);
 
   const activeFieldData = ACADEMIC_FIELDS.find((f) => f.name === selectedField) || ACADEMIC_FIELDS[0];
+
+  const mapApiErrorText = (status: number, fallback?: string): string => {
+    if (status === 401) {
+      return "Your session has expired. Please sign in again.";
+    }
+    if (status === 403) {
+      return "You do not have permission to perform this action. Please verify your email and try again.";
+    }
+    if (status === 409) {
+      return "Account profile linking is pending. Saving preferences and test emails are temporarily unavailable.";
+    }
+    if (status === 503) {
+      return "This service is temporarily unavailable. Please try again later.";
+    }
+    return fallback || "Unable to complete your request. Please try again.";
+  };
 
   const toggleInterest = (topic: string) => {
     if (selectedInterests.includes(topic)) {
@@ -54,14 +70,12 @@ export function ProfileClient({ userEmail, userName }: ProfileClientProps) {
     try {
       const res = await fetch("/api/email/test", {
         method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ email }),
       });
-      const data = await res.json();
+      const data = await res.json().catch(() => ({}));
       if (res.ok && data.success) {
         setTestEmailStatus({ type: "success", text: "Verification email sent successfully!" });
       } else {
-        setTestEmailStatus({ type: "error", text: data.error || "Failed to send test email" });
+        setTestEmailStatus({ type: "error", text: mapApiErrorText(res.status, data.error) });
       }
     } catch {
       setTestEmailStatus({ type: "error", text: "Network connection error" });
@@ -72,6 +86,7 @@ export function ProfileClient({ userEmail, userName }: ProfileClientProps) {
 
   const handleFinish = async () => {
     setIsSubmitting(true);
+    setSaveError(null);
 
     try {
       const interestSlugs = selectedInterests.map((name) =>
@@ -79,8 +94,7 @@ export function ProfileClient({ userEmail, userName }: ProfileClientProps) {
       );
 
       const payload = {
-        email,
-        name: userName || email.split("@")[0] || "PaperScout User",
+        name: userName || userEmail.split("@")[0] || "PaperScout User",
         academicField: selectedField,
         researchLevel,
         researchContext: contextText,
@@ -90,16 +104,23 @@ export function ProfileClient({ userEmail, userName }: ProfileClientProps) {
         interestSlugs: interestSlugs.length > 0 ? interestSlugs : ["power-systems"],
       };
 
-      await fetch("/api/profile", {
+      const res = await fetch("/api/profile", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify(payload),
       });
-    } catch (err) {
-      console.warn("Could not save to API endpoint, progressing with frontend state:", err);
+      const data = await res.json().catch(() => ({}));
+
+      if (!res.ok || !data.success) {
+        setSaveError(mapApiErrorText(res.status, data.error));
+        return;
+      }
+
+      setIsCompleted(true);
+    } catch {
+      setSaveError("Unable to reach the server. Your profile was not saved.");
     } finally {
       setIsSubmitting(false);
-      setIsCompleted(true);
     }
   };
 
@@ -392,18 +413,18 @@ export function ProfileClient({ userEmail, userName }: ProfileClientProps) {
 
                   <div className="space-y-2">
                     <Input
-                      label="Email address"
+                      label="Verified account email"
                       type="email"
-                      value={email}
-                      onChange={(e) => setEmail(e.target.value)}
-                      required
+                      value={userEmail}
+                      readOnly
+                      disabled
                     />
 
-                    <div className="flex items-center justify-between pt-1 text-xs">
+                    <div className="flex items-center justify-between pt-1 text-xs gap-3">
                       <button
                         type="button"
                         onClick={handleSendTestEmail}
-                        disabled={isSendingTest || !email}
+                        disabled={isSendingTest}
                         className="text-slate-600 hover:text-slate-900 font-medium underline transition-colors cursor-pointer disabled:opacity-50"
                       >
                         {isSendingTest ? "Sending test verification…" : "Send test verification email"}
@@ -411,6 +432,7 @@ export function ProfileClient({ userEmail, userName }: ProfileClientProps) {
 
                       {testEmailStatus && (
                         <span
+                          role={testEmailStatus.type === "error" ? "alert" : "status"}
                           className={`text-[11px] font-medium ${
                             testEmailStatus.type === "success" ? "text-emerald-600" : "text-red-600"
                           }`}
@@ -420,6 +442,15 @@ export function ProfileClient({ userEmail, userName }: ProfileClientProps) {
                       )}
                     </div>
                   </div>
+
+                  {saveError && (
+                    <div
+                      role="alert"
+                      className="p-3.5 rounded-xl border border-amber-200 bg-amber-50/80 text-xs text-amber-900 leading-relaxed"
+                    >
+                      {saveError}
+                    </div>
+                  )}
 
                   <div className="flex items-center gap-3 pt-2">
                     <Button

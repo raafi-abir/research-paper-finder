@@ -1,26 +1,50 @@
 import { NextRequest, NextResponse } from "next/server";
-import { discoverPapersForUser } from "@/lib/services/discoveryService";
+import { z } from "zod";
+import {
+  discoverPapersForUser,
+  MAX_RESULTS_PER_INTEREST,
+  MIN_RESULTS_PER_INTEREST,
+} from "@/lib/services/discoveryService";
+import { createLogger } from "@/lib/logger";
+import {
+  handleApiError,
+  parseJsonBody,
+  requireAuthenticatedMappedUser,
+  validateSameOrigin,
+} from "@/lib/auth/apiGuards";
+
+const discoverLogger = createLogger("api.research.discover");
+
+const DiscoverRequestSchema = z.object({
+  resultsPerInterest: z
+    .number()
+    .int("resultsPerInterest must be an integer")
+    .finite()
+    .min(MIN_RESULTS_PER_INTEREST)
+    .max(MAX_RESULTS_PER_INTEREST)
+    .default(10),
+});
 
 export async function POST(request: NextRequest) {
+  const originCheck = validateSameOrigin(request);
+  if (!originCheck.ok) {
+    return originCheck.response;
+  }
+
+  const access = await requireAuthenticatedMappedUser();
+  if (!access.ok) {
+    return access.response;
+  }
+
+  const parsed = await parseJsonBody(request, DiscoverRequestSchema, { optional: true });
+  if (!parsed.ok) {
+    return parsed.response;
+  }
+
   try {
-    let body: { userId?: string; email?: string; resultsPerInterest?: number } = {};
-    try {
-      body = await request.json();
-    } catch {
-      // Empty or invalid body is acceptable in dev mode, defaults will apply
-    }
-
-    const { searchParams } = new URL(request.url);
-    const email = body.email || searchParams.get("email") || "alex.chen@university.edu";
-    const userId = body.userId || searchParams.get("userId") || undefined;
-    const resultsPerInterest = body.resultsPerInterest
-      ? Number(body.resultsPerInterest)
-      : undefined;
-
     const summary = await discoverPapersForUser({
-      userId,
-      email,
-      resultsPerInterest,
+      prismaUserId: access.prismaUser.id,
+      resultsPerInterest: parsed.data.resultsPerInterest,
     });
 
     return NextResponse.json({
@@ -28,16 +52,9 @@ export async function POST(request: NextRequest) {
       message: `Research discovery complete. Found ${summary.papersFound} papers (${summary.newPapersSaved} newly saved, ${summary.existingPapers} already present).`,
       summary,
     });
-  } catch (error: unknown) {
-    const errorMessage = error instanceof Error ? error.message : "Discovery process encountered an error";
-    console.error("Discovery API error:", error);
-
-    return NextResponse.json(
-      {
-        success: false,
-        error: errorMessage,
-      },
-      { status: 500 }
-    );
+  } catch (error) {
+    return handleApiError(discoverLogger, "Research discovery could not be completed.", error, {
+      method: "POST",
+    });
   }
 }

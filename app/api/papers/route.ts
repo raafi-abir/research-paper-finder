@@ -1,33 +1,102 @@
 import { NextRequest, NextResponse } from "next/server";
+import { z } from "zod";
 import { prisma } from "@/lib/prisma";
-import { MOCK_PAPERS } from "@/lib/mockData";
+import { createLogger } from "@/lib/logger";
+import {
+  apiErrorResponse,
+  handleApiError,
+  requireAuthenticatedApiRequest,
+} from "@/lib/auth/apiGuards";
+
+const papersLogger = createLogger("api.papers");
+
+const PositiveIntString = z.string().regex(/^\d+$/).transform((v) => Number(v));
+const SortEnum = z.enum(["recent", "oldest", "cited"]);
 
 export async function GET(request: NextRequest) {
-  try {
-    const { searchParams } = new URL(request.url);
-    const interestSlug = searchParams.get("interest");
-    const query = searchParams.get("q");
+  const auth = await requireAuthenticatedApiRequest();
+  if (!auth.ok) {
+    return auth.response;
+  }
 
-    const whereCondition: Record<string, unknown> = {};
+  const { searchParams } = request.nextUrl;
+  const interestSlug = searchParams.get("interest")?.trim() || null;
+  const query = searchParams.get("q")?.trim() || null;
 
-    if (interestSlug) {
-      whereCondition.interests = {
-        some: {
-          interest: {
-            slug: interestSlug,
-          },
+  if (interestSlug && interestSlug.length > 100) {
+    return apiErrorResponse(400, "Interest filter is too long.", {
+      code: "VALIDATION_ERROR",
+    });
+  }
+  if (query && query.length > 200) {
+    return apiErrorResponse(400, "Search query is too long (maximum 200 characters).", {
+      code: "VALIDATION_ERROR",
+    });
+  }
+
+  let page = 1;
+  const rawPage = searchParams.get("page");
+  if (rawPage !== null) {
+    const parsedPage = PositiveIntString.safeParse(rawPage);
+    if (!parsedPage.success || parsedPage.data < 1 || parsedPage.data > 1000) {
+      return apiErrorResponse(400, "Invalid page parameter (expected integer 1 to 1000).", {
+        code: "VALIDATION_ERROR",
+      });
+    }
+    page = parsedPage.data;
+  }
+
+  let limit = 20;
+  const rawLimit = searchParams.get("limit");
+  if (rawLimit !== null) {
+    const parsedLimit = PositiveIntString.safeParse(rawLimit);
+    if (!parsedLimit.success || parsedLimit.data < 1 || parsedLimit.data > 50) {
+      return apiErrorResponse(400, "Invalid limit parameter (expected integer 1 to 50).", {
+        code: "VALIDATION_ERROR",
+      });
+    }
+    limit = parsedLimit.data;
+  }
+
+  let sortBy: "recent" | "oldest" | "cited" = "recent";
+  const rawSort = searchParams.get("sort");
+  if (rawSort !== null) {
+    const parsedSort = SortEnum.safeParse(rawSort);
+    if (!parsedSort.success) {
+      return apiErrorResponse(400, "Invalid sort parameter (expected recent, oldest, or cited).", {
+        code: "VALIDATION_ERROR",
+      });
+    }
+    sortBy = parsedSort.data;
+  }
+
+  const orderBy =
+    sortBy === "oldest"
+      ? [{ publicationDate: "asc" as const }, { createdAt: "asc" as const }]
+      : sortBy === "cited"
+      ? [{ citationCount: "desc" as const }, { publicationDate: "desc" as const }]
+      : [{ publicationDate: "desc" as const }, { createdAt: "desc" as const }];
+
+  const whereCondition: Record<string, unknown> = {};
+  if (interestSlug) {
+    whereCondition.interests = {
+      some: {
+        interest: {
+          slug: interestSlug,
         },
-      };
-    }
+      },
+    };
+  }
+  if (query) {
+    whereCondition.OR = [
+      { title: { contains: query, mode: "insensitive" } },
+      { summary: { contains: query, mode: "insensitive" } },
+      { abstract: { contains: query, mode: "insensitive" } },
+    ];
+  }
 
-    if (query) {
-      whereCondition.OR = [
-        { title: { contains: query, mode: "insensitive" } },
-        { summary: { contains: query, mode: "insensitive" } },
-        { abstract: { contains: query, mode: "insensitive" } },
-      ];
-    }
-
+  try {
+    const skip = (page - 1) * limit;
     const papers = await prisma.paper.findMany({
       where: whereCondition,
       include: {
@@ -37,19 +106,20 @@ export async function GET(request: NextRequest) {
           },
         },
       },
-      orderBy: [
-        { publicationDate: "desc" },
-        { createdAt: "desc" },
-      ],
+      orderBy,
+      skip,
+      take: limit,
     });
 
     return NextResponse.json({
       success: true,
       source: "database",
+      page,
+      limit,
       count: papers.length,
       papers: papers.map((p, index) => ({
         id: p.id,
-        number: String(index + 1).padStart(2, "0"),
+        number: String(skip + index + 1).padStart(2, "0"),
         title: p.title,
         abstract: p.abstract,
         authors: Array.isArray(p.authors) ? (p.authors as string[]) : [],
@@ -78,14 +148,8 @@ export async function GET(request: NextRequest) {
       })),
     });
   } catch (error) {
-    console.warn("Database query for /api/papers failed:", error);
-    return NextResponse.json({
-      success: false,
-      source: "error",
-      count: 0,
-      papers: [],
-      error: error instanceof Error ? error.message : "Failed to load papers",
+    return handleApiError(papersLogger, "Failed to load papers.", error, {
+      method: "GET",
     });
   }
 }
-

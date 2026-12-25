@@ -89,6 +89,38 @@ export function DashboardClient({ userEmail, userName }: DashboardClientProps) {
   const [activeAnalysisPaper, setActiveAnalysisPaper] = useState<{ id: string; title: string } | null>(null);
   const [isComparisonOpen, setIsComparisonOpen] = useState<boolean>(false);
 
+  const mapDashboardApiMessage = (status: number, fallback?: string): { title: string; message: string } => {
+    if (status === 401) {
+      return {
+        title: "Authentication required",
+        message: "Your session has expired. Please sign in again to access your feed.",
+      };
+    }
+    if (status === 403) {
+      return {
+        title: "Verification required",
+        message: "Please verify your email address before accessing this feature.",
+      };
+    }
+    if (status === 409) {
+      return {
+        title: "Account profile linking pending",
+        message:
+          "Personalized profile, ranking, and discovery endpoints are temporarily unavailable until account linking is enabled.",
+      };
+    }
+    if (status === 503) {
+      return {
+        title: "Service temporarily unavailable",
+        message: "Unable to verify account access right now. Please try again shortly.",
+      };
+    }
+    return {
+      title: "Unable to load research feed",
+      message: fallback || "Please try again shortly.",
+    };
+  };
+
   // Fetch user profile (interests) & ranked papers
   const loadData = useCallback(async () => {
     setIsLoading(true);
@@ -100,6 +132,11 @@ export function DashboardClient({ userEmail, userName }: DashboardClientProps) {
         if (profileData.profile?.interests) {
           setInterests(profileData.profile.interests);
         }
+      } else if ([401, 403, 409, 503].includes(profileRes.status)) {
+        const info = mapDashboardApiMessage(profileRes.status);
+        setDiscoveryNotification({ type: "error", ...info });
+        setPapers([]);
+        return;
       }
 
       // 2. Fetch Ranked Papers
@@ -113,9 +150,17 @@ export function DashboardClient({ userEmail, userName }: DashboardClientProps) {
         if (Array.isArray(data.papers)) {
           setPapers(data.papers);
         }
+      } else if ([401, 403, 409, 503].includes(rankedRes.status)) {
+        const info = mapDashboardApiMessage(rankedRes.status);
+        setDiscoveryNotification({ type: "error", ...info });
+        setPapers([]);
       }
-    } catch (err) {
-      console.error("Failed to load dashboard data:", err);
+    } catch {
+      setDiscoveryNotification({
+        type: "error",
+        title: "Connection Error",
+        message: "Failed to load dashboard data.",
+      });
     } finally {
       setIsLoading(false);
     }
@@ -167,10 +212,11 @@ export function DashboardClient({ userEmail, userName }: DashboardClientProps) {
         // Refresh ranked feed
         loadData();
       } else {
+        const info = mapDashboardApiMessage(res.status, data.error);
         setDiscoveryNotification({
           type: "error",
-          title: "Discovery could not complete",
-          message: data.error || "Unable to reach the OpenAlex service. Please try again.",
+          title: info.title,
+          message: info.message,
         });
       }
     } catch {

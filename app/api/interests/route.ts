@@ -1,16 +1,27 @@
 import { NextResponse } from "next/server";
 import { prisma } from "@/lib/prisma";
 import { ACADEMIC_FIELDS } from "@/lib/mockData";
+import { createLogger } from "@/lib/logger";
 
+const interestsLogger = createLogger("api.interests");
+
+/**
+ * Intentionally public read-only taxonomy endpoint.
+ * Returns only shared academic interest categories/names/slugs — never user data or PII.
+ */
 export async function GET() {
   try {
-    // Attempt database query
     const dbInterests = await prisma.interest.findMany({
       orderBy: { category: "asc" },
+      select: {
+        id: true,
+        name: true,
+        slug: true,
+        category: true,
+      },
     });
 
     if (dbInterests.length > 0) {
-      // Group by category
       const categories: Record<string, Array<{ id: string; name: string; slug: string }>> = {};
       for (const item of dbInterests) {
         if (!categories[item.category]) {
@@ -30,10 +41,11 @@ export async function GET() {
       });
     }
   } catch (error) {
-    console.warn("Database unavailable for /api/interests, serving fallback static data:", error);
+    interestsLogger.warn("Database unavailable for public interest taxonomy; using static catalog", {
+      errorName: error instanceof Error ? error.name : typeof error,
+    });
   }
 
-  // Fallback to static academic fields structure if DB not populated yet
   return NextResponse.json({
     success: true,
     source: "fallback",

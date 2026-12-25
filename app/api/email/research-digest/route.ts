@@ -1,37 +1,53 @@
 import { NextRequest, NextResponse } from "next/server";
+import { z } from "zod";
 import { prisma } from "@/lib/prisma";
 import { sendResearchDigest } from "@/lib/email/service";
+import { createLogger } from "@/lib/logger";
+import {
+  apiErrorResponse,
+  handleApiError,
+  parseJsonBody,
+  requireAuthenticatedMappedUser,
+  validateSameOrigin,
+} from "@/lib/auth/apiGuards";
+
+const digestLogger = createLogger("api.email.researchDigest");
+
+const DigestRequestSchema = z.object({
+  maxPapers: z.number().int().min(1).max(5).default(5),
+});
 
 export async function POST(request: NextRequest) {
+  const originCheck = validateSameOrigin(request);
+  if (!originCheck.ok) {
+    return originCheck.response;
+  }
+
+  const access = await requireAuthenticatedMappedUser();
+  if (!access.ok) {
+    return access.response;
+  }
+
+  const parsed = await parseJsonBody(request, DigestRequestSchema, { optional: true });
+  if (!parsed.ok) {
+    return parsed.response;
+  }
+
   try {
-    let email = "star@paperscout.internal";
-    let maxPapers = 5;
-    let forceSend = false;
-
-    try {
-      const body = await request.json();
-      if (body?.email) email = body.email;
-      if (body?.maxPapers) maxPapers = Number(body.maxPapers);
-      if (body?.forceSend) forceSend = Boolean(body.forceSend);
-    } catch {
-      // Body is optional
-    }
-
-    // Resolve authenticated user
     const user = await prisma.user.findUnique({
-      where: { email },
+      where: { id: access.prismaUser.id },
+      select: { id: true },
     });
 
     if (!user) {
-      return NextResponse.json(
-        { success: false, error: `User with email "${email}" not found.` },
-        { status: 404 }
-      );
+      return apiErrorResponse(404, "Authenticated user record not found.", {
+        code: "USER_NOT_FOUND",
+      });
     }
 
     const result = await sendResearchDigest(user.id, {
-      maxPapers,
-      forceSend,
+      maxPapers: parsed.data.maxPapers,
+      forceSend: false,
     });
 
     return NextResponse.json({
@@ -40,16 +56,11 @@ export async function POST(request: NextRequest) {
       papersIncluded: result.papersIncluded,
       deliveryId: result.deliveryId,
       providerMessageId: result.providerMessageId,
-      error: result.error,
+      error: result.success ? undefined : "Digest delivery could not be completed.",
     });
   } catch (error) {
-    console.error("API /api/email/research-digest error:", error);
-    return NextResponse.json(
-      {
-        success: false,
-        error: error instanceof Error ? error.message : "Failed to deliver research digest",
-      },
-      { status: 500 }
-    );
+    return handleApiError(digestLogger, "Failed to deliver research digest.", error, {
+      method: "POST",
+    });
   }
 }

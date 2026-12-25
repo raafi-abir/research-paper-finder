@@ -1,15 +1,38 @@
 import { NextRequest, NextResponse } from "next/server";
 import { prisma } from "@/lib/prisma";
+import { createLogger } from "@/lib/logger";
+import {
+  apiErrorResponse,
+  handleApiError,
+  requireAuthenticatedMappedUser,
+  ResourceIdSchema,
+} from "@/lib/auth/apiGuards";
+
+const reportDetailLogger = createLogger("api.reports.detail");
 
 export async function GET(
-  request: NextRequest,
+  _request: NextRequest,
   { params }: { params: Promise<{ id: string }> }
 ) {
-  try {
-    const { id } = await params;
+  const access = await requireAuthenticatedMappedUser();
+  if (!access.ok) {
+    return access.response;
+  }
 
-    const report = await prisma.report.findUnique({
-      where: { id },
+  const { id } = await params;
+  const idValidation = ResourceIdSchema.safeParse(id);
+  if (!idValidation.success) {
+    return apiErrorResponse(400, "Invalid report ID.", {
+      code: "INVALID_ID",
+    });
+  }
+
+  try {
+    const report = await prisma.report.findFirst({
+      where: {
+        id: idValidation.data,
+        userId: access.prismaUser.id,
+      },
       include: {
         papers: {
           include: {
@@ -29,10 +52,9 @@ export async function GET(
     });
 
     if (!report) {
-      return NextResponse.json(
-        { success: false, error: "Report not found" },
-        { status: 404 }
-      );
+      return apiErrorResponse(404, "Report not found.", {
+        code: "NOT_FOUND",
+      });
     }
 
     return NextResponse.json({
@@ -40,10 +62,8 @@ export async function GET(
       report,
     });
   } catch (error) {
-    console.error("GET /api/reports/[id] error:", error);
-    return NextResponse.json(
-      { success: false, error: "Failed to fetch report details" },
-      { status: 500 }
-    );
+    return handleApiError(reportDetailLogger, "Failed to fetch report details.", error, {
+      method: "GET",
+    });
   }
 }

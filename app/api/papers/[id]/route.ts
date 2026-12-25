@@ -1,15 +1,35 @@
 import { NextRequest, NextResponse } from "next/server";
 import { prisma } from "@/lib/prisma";
+import { createLogger } from "@/lib/logger";
+import {
+  apiErrorResponse,
+  handleApiError,
+  requireAuthenticatedApiRequest,
+  ResourceIdSchema,
+} from "@/lib/auth/apiGuards";
+
+const paperDetailLogger = createLogger("api.papers.detail");
 
 export async function GET(
-  request: NextRequest,
+  _request: NextRequest,
   { params }: { params: Promise<{ id: string }> }
 ) {
-  try {
-    const { id } = await params;
+  const auth = await requireAuthenticatedApiRequest();
+  if (!auth.ok) {
+    return auth.response;
+  }
 
+  const { id } = await params;
+  const idValidation = ResourceIdSchema.safeParse(id);
+  if (!idValidation.success) {
+    return apiErrorResponse(400, "Invalid paper ID.", {
+      code: "INVALID_ID",
+    });
+  }
+
+  try {
     const paper = await prisma.paper.findUnique({
-      where: { id },
+      where: { id: idValidation.data },
       include: {
         interests: {
           include: {
@@ -22,10 +42,9 @@ export async function GET(
     });
 
     if (!paper) {
-      return NextResponse.json(
-        { success: false, error: "Paper not found" },
-        { status: 404 }
-      );
+      return apiErrorResponse(404, "Paper not found.", {
+        code: "NOT_FOUND",
+      });
     }
 
     return NextResponse.json({
@@ -33,10 +52,8 @@ export async function GET(
       paper,
     });
   } catch (error) {
-    console.error("GET /api/papers/[id] error:", error);
-    return NextResponse.json(
-      { success: false, error: "Failed to fetch paper details" },
-      { status: 500 }
-    );
+    return handleApiError(paperDetailLogger, "Failed to fetch paper details.", error, {
+      method: "GET",
+    });
   }
 }

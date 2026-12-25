@@ -27,4 +27,20 @@ export const ProfileSubmissionSchema = z.object({
   interestSlugs: z.array(z.string()).min(1, "At least one interest topic must be selected"),
 });
 
+export const ProfileUpdateSchema = z.object({
+  name: z.string().trim().min(1, "Name is required").max(100, "Name is too long").optional(),
+  academicField: z.string().trim().min(1, "Academic field is required").max(120),
+  researchLevel: ResearchLevelEnum.default("GRADUATE"),
+  researchContext: z.string().max(2000).optional(),
+  researchGoals: z.array(z.string().trim().min(1).max(120)).max(10).optional(),
+  deliveryFrequency: DeliveryFrequencyEnum.default("EVERY_3_DAYS"),
+  papersPerDigest: z.number().int().min(1).max(20).default(5),
+  emailDigestEnabled: z.boolean().default(true),
+  interestSlugs: z
+    .array(z.string().trim().min(1).max(100))
+    .min(1, "At least one interest topic must be selected")
+    .max(30, "Too many interest topics selected"),
+});
+
 export type ProfileSubmissionPayload = z.infer<typeof ProfileSubmissionSchema>;
+export type ProfileUpdatePayload = z.infer<typeof ProfileUpdateSchema>;

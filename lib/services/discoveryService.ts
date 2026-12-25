@@ -6,10 +6,13 @@ import { mapOpenAlexWorkToNormalizedPaper } from "@/lib/openalex/mapper";
 
 const discoveryLogger = createLogger("discovery.service");
 
+export const MIN_RESULTS_PER_INTEREST = 1;
+export const MAX_RESULTS_PER_INTEREST = 20;
+
 export interface DiscoveryOptions {
+  /** Trusted, server-resolved Prisma User.id (never from untrusted client input). */
+  prismaUserId: string;
   resultsPerInterest?: number;
-  userId?: string;
-  email?: string;
 }
 
 export interface DiscoverySummary {
@@ -23,62 +26,47 @@ export interface DiscoverySummary {
 /**
  * Service that discovers academic papers for a user from OpenAlex based on their research interests.
  *
- * Pipeline:
- * 1. Find User and ResearchProfile -> get user interests
- * 2. Deduplicate interest queries
- * 3. Search OpenAlex for each interest
- * 4. Normalize records (abstract reconstruction, authors, venues, DOI)
- * 5. Deduplicate against PostgreSQL (by externalId or DOI)
- * 6. Save new papers or reuse existing
- * 7. Upsert PaperInterest relationships
- * 8. Return comprehensive summary
+ * Security invariant: requires an explicitly resolved Prisma User.id and NEVER
+ * accepts caller-supplied emails or falls back to demo/default accounts.
  */
 export async function discoverPapersForUser(
-  options: DiscoveryOptions = {}
+  options: DiscoveryOptions
 ): Promise<DiscoverySummary> {
-  const email = options.email || "alex.chen@university.edu";
-  const resultsPerInterest = options.resultsPerInterest || DEFAULT_RESULTS_PER_INTEREST;
+  const prismaUserId = typeof options.prismaUserId === "string" ? options.prismaUserId.trim() : "";
+  if (!prismaUserId) {
+    throw new Error("A verified Prisma userId is required for research discovery.");
+  }
 
-  // 1. Locate user & profile
-  let user = null;
-  if (options.userId) {
-    user = await prisma.user.findUnique({
-      where: { id: options.userId },
-      include: {
-        profile: {
-          include: {
-            interests: {
-              include: {
-                interest: true,
-              },
+  const rawResults = options.resultsPerInterest ?? DEFAULT_RESULTS_PER_INTEREST;
+  if (
+    !Number.isInteger(rawResults) ||
+    rawResults < MIN_RESULTS_PER_INTEREST ||
+    rawResults > MAX_RESULTS_PER_INTEREST
+  ) {
+    throw new Error(
+      `resultsPerInterest must be an integer between ${MIN_RESULTS_PER_INTEREST} and ${MAX_RESULTS_PER_INTEREST}.`
+    );
+  }
+  const resultsPerInterest = rawResults;
+
+  // 1. Locate user & profile strictly by trusted Prisma userId (no email fallback)
+  const user = await prisma.user.findUnique({
+    where: { id: prismaUserId },
+    include: {
+      profile: {
+        include: {
+          interests: {
+            include: {
+              interest: true,
             },
           },
         },
       },
-    });
-  }
-
-  if (!user) {
-    user = await prisma.user.findUnique({
-      where: { email },
-      include: {
-        profile: {
-          include: {
-            interests: {
-              include: {
-                interest: true,
-              },
-            },
-          },
-        },
-      },
-    });
-  }
+    },
+  });
 
   if (!user || !user.profile) {
-    throw new Error(
-      `Research profile not found for ${options.userId ? `userId "${options.userId}"` : `email "${email}"`}`
-    );
+    throw new Error("Research profile not found for the authenticated user.");
   }
 
   const profileInterests = user.profile.interests.map((pi) => pi.interest);
