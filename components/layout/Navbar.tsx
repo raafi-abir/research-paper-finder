@@ -1,14 +1,67 @@
 "use client";
 
 import Link from "next/link";
-import { usePathname } from "next/navigation";
-import React from "react";
+import { usePathname, useRouter } from "next/navigation";
+import React, { useState } from "react";
+import { LogOut, Loader2 } from "lucide-react";
 
-export const Navbar: React.FC = () => {
+interface NavbarProps {
+  userEmail?: string | null;
+  userName?: string | null;
+}
+
+function getInitials(name?: string | null, email?: string | null): string {
+  if (name && name.trim()) {
+    const parts = name.trim().split(/\s+/);
+    if (parts.length >= 2) {
+      return `${parts[0][0]}${parts[parts.length - 1][0]}`.toUpperCase();
+    }
+    return parts[0].slice(0, 2).toUpperCase();
+  }
+  if (email && email.trim()) {
+    return email.trim().slice(0, 2).toUpperCase();
+  }
+  return "PS";
+}
+
+const AUTH_PATHS = new Set([
+  "/login",
+  "/signup",
+  "/forgot-password",
+  "/reset-password",
+  "/verify-email",
+]);
+
+export const Navbar: React.FC<NavbarProps> = ({ userEmail, userName }) => {
   const pathname = usePathname();
-  const isAuthPage = pathname === "/login" || pathname === "/signup";
-  const isDashboard = pathname === "/dashboard";
-  const isProfile = pathname === "/profile";
+  const router = useRouter();
+  const [isSigningOut, setIsSigningOut] = useState(false);
+  const [signOutError, setSignOutError] = useState<string | null>(null);
+
+  const isAuthPage = AUTH_PATHS.has(pathname);
+  const isDashboard = pathname === "/dashboard" || pathname.startsWith("/dashboard/");
+  const isProfile = pathname === "/profile" || pathname.startsWith("/profile/");
+  const isAppPage = isDashboard || isProfile;
+
+  const handleSignOut = async () => {
+    setSignOutError(null);
+    setIsSigningOut(true);
+    try {
+      const res = await fetch("/auth/logout", { method: "POST" });
+      if (res.ok) {
+        router.push("/login");
+        router.refresh();
+      } else {
+        setSignOutError("Sign out failed");
+      }
+    } catch {
+      setSignOutError("Sign out failed");
+    } finally {
+      setIsSigningOut(false);
+    }
+  };
+
+  const initials = getInitials(userName, userEmail);
 
   return (
     <header className="sticky top-0 z-50 w-full border-b border-slate-200/60 bg-[#FAFAFA]/90 backdrop-blur-md transition-all">
@@ -23,7 +76,7 @@ export const Navbar: React.FC = () => {
         </Link>
 
         {/* Center Nav for Public Pages */}
-        {!isDashboard && !isProfile && !isAuthPage && (
+        {!isAppPage && !isAuthPage && (
           <nav className="hidden md:flex items-center gap-8 text-sm text-slate-600 font-normal">
             <a
               href="#how-it-works"
@@ -46,18 +99,26 @@ export const Navbar: React.FC = () => {
           </nav>
         )}
 
-        {/* Dashboard Nav Links */}
-        {isDashboard && (
+        {/* Authenticated App Nav Links */}
+        {isAppPage && (
           <nav className="hidden md:flex items-center gap-8 text-sm text-slate-600">
             <Link
               href="/dashboard"
-              className="text-slate-900 font-medium border-b border-slate-900 pb-0.5"
+              className={
+                isDashboard
+                  ? "text-slate-900 font-medium border-b border-slate-900 pb-0.5"
+                  : "hover:text-slate-900 transition-colors"
+              }
             >
               Dashboard
             </Link>
             <Link
               href="/profile"
-              className="hover:text-slate-900 transition-colors"
+              className={
+                isProfile
+                  ? "text-slate-900 font-medium border-b border-slate-900 pb-0.5"
+                  : "hover:text-slate-900 transition-colors"
+              }
             >
               Research profile
             </Link>
@@ -65,15 +126,37 @@ export const Navbar: React.FC = () => {
         )}
 
         {/* Right CTAs */}
-        <div className="flex items-center gap-5 text-sm">
-          {isDashboard ? (
+        <div className="flex items-center gap-4 text-sm">
+          {isAppPage ? (
             <div className="flex items-center gap-3">
-              <span className="text-xs text-slate-500 font-mono hidden sm:inline">
-                Monitoring Active
-              </span>
-              <div className="w-8 h-8 rounded-full bg-slate-200 text-slate-700 flex items-center justify-center font-medium text-xs border border-slate-300">
-                EE
+              <div
+                title={userEmail ?? undefined}
+                aria-label={userEmail ? `Signed in as ${userEmail}` : "Account"}
+                className="w-8 h-8 rounded-full bg-slate-200 text-slate-700 flex items-center justify-center font-medium text-xs border border-slate-300"
+              >
+                {initials}
               </div>
+              <button
+                type="button"
+                onClick={handleSignOut}
+                disabled={isSigningOut}
+                aria-label="Sign out"
+                className="inline-flex items-center gap-1.5 text-xs font-medium text-slate-600 hover:text-slate-900 px-2.5 py-1.5 rounded-md border border-transparent hover:border-slate-200 hover:bg-white transition-colors cursor-pointer disabled:opacity-50"
+              >
+                {isSigningOut ? (
+                  <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                ) : (
+                  <LogOut className="w-3.5 h-3.5" />
+                )}
+                <span className="hidden sm:inline">
+                  {isSigningOut ? "Signing out…" : "Sign out"}
+                </span>
+              </button>
+              {signOutError && (
+                <span role="alert" className="text-[11px] font-medium text-red-600">
+                  {signOutError}
+                </span>
+              )}
             </div>
           ) : isAuthPage ? (
             <Link

@@ -35,6 +35,24 @@ const optionalPostgresUrl = z.preprocess(
     .optional()
 );
 
+const optionalHttpUrl = z.preprocess(
+  emptyToUndefined,
+  z
+    .string()
+    .refine(
+      (val) => {
+        try {
+          const parsed = new URL(val);
+          return parsed.protocol === "https:" || parsed.protocol === "http:";
+        } catch {
+          return false;
+        }
+      },
+      { message: "Must be a valid http:// or https:// URL" }
+    )
+    .optional()
+);
+
 const optionalEmail = z.preprocess(
   emptyToUndefined,
   z.string().email("Must be a valid email address").optional()
@@ -42,6 +60,9 @@ const optionalEmail = z.preprocess(
 
 export const PublicEnvSchema = z.object({
   NEXT_PUBLIC_APP_URL: optionalUrl,
+  NEXT_PUBLIC_SUPABASE_URL: optionalHttpUrl,
+  NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY: optionalString,
+  NEXT_PUBLIC_SUPABASE_ANON_KEY: optionalString,
 });
 
 export const ServerEnvSchema = z.object({
@@ -124,6 +145,9 @@ export function getPublicEnv(): PublicEnv {
 
   const result = PublicEnvSchema.safeParse({
     NEXT_PUBLIC_APP_URL: process.env.NEXT_PUBLIC_APP_URL,
+    NEXT_PUBLIC_SUPABASE_URL: process.env.NEXT_PUBLIC_SUPABASE_URL,
+    NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY: process.env.NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY,
+    NEXT_PUBLIC_SUPABASE_ANON_KEY: process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY,
   });
 
   if (!result.success) {
@@ -134,6 +158,84 @@ export function getPublicEnv(): PublicEnv {
 
   cachedPublicEnv = result.data;
   return cachedPublicEnv;
+}
+
+export type SupabaseConfigStatus =
+  | { configured: true; url: string; anonKey: string }
+  | { configured: false; missing: string[]; error?: string };
+
+/**
+ * Inspects public Supabase Auth configuration without throwing.
+ * Accepts either NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY (recommended) or
+ * NEXT_PUBLIC_SUPABASE_ANON_KEY. Never includes secret/key values in errors.
+ */
+export function getSupabaseConfigStatus(): SupabaseConfigStatus {
+  const result = PublicEnvSchema.safeParse({
+    NEXT_PUBLIC_APP_URL: process.env.NEXT_PUBLIC_APP_URL,
+    NEXT_PUBLIC_SUPABASE_URL: process.env.NEXT_PUBLIC_SUPABASE_URL,
+    NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY: process.env.NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY,
+    NEXT_PUBLIC_SUPABASE_ANON_KEY: process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY,
+  });
+
+  if (!result.success) {
+    const supabaseIssues = result.error.issues.filter((issue) =>
+      String(issue.path[0] ?? "").startsWith("NEXT_PUBLIC_SUPABASE_")
+    );
+    if (supabaseIssues.length > 0) {
+      return {
+        configured: false,
+        missing: [],
+        error: supabaseIssues
+          .map((issue) => `${issue.path.join(".")}: ${issue.message}`)
+          .join("; "),
+      };
+    }
+  }
+
+  const rawUrl = emptyToUndefined(process.env.NEXT_PUBLIC_SUPABASE_URL);
+  const rawPubKey = emptyToUndefined(process.env.NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY);
+  const rawAnonKey = emptyToUndefined(process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY);
+
+  const url = typeof rawUrl === "string" ? rawUrl.trim().replace(/\/$/, "") : undefined;
+  const anonKey =
+    typeof rawPubKey === "string"
+      ? rawPubKey.trim()
+      : typeof rawAnonKey === "string"
+      ? rawAnonKey.trim()
+      : undefined;
+
+  const missing: string[] = [];
+  if (!url) missing.push("NEXT_PUBLIC_SUPABASE_URL");
+  if (!anonKey) {
+    missing.push("NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY or NEXT_PUBLIC_SUPABASE_ANON_KEY");
+  }
+
+  if (missing.length > 0 || !url || !anonKey) {
+    return { configured: false, missing };
+  }
+
+  return { configured: true, url, anonKey };
+}
+
+export function isSupabaseAuthConfigured(): boolean {
+  return getSupabaseConfigStatus().configured;
+}
+
+/**
+ * Validated public Supabase Auth configuration for browser and SSR cookie clients.
+ * Throws a clear error when required public configuration is missing or invalid.
+ */
+export function getSupabasePublicConfig(): { url: string; anonKey: string } {
+  const status = getSupabaseConfigStatus();
+  if (!status.configured) {
+    if (status.error) {
+      throw new Error(`Invalid Supabase Auth configuration: ${status.error}`);
+    }
+    throw new Error(
+      `Missing required Supabase Auth environment variable(s): ${status.missing.join(", ")}.`
+    );
+  }
+  return { url: status.url, anonKey: status.anonKey };
 }
 
 /**
