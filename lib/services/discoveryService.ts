@@ -1,10 +1,11 @@
 // lib/services/discoveryService.ts
-import { prisma } from "@/lib/prisma";
-import { createLogger } from "@/lib/logger";
-import { searchOpenAlexWorks, DEFAULT_RESULTS_PER_INTEREST } from "@/lib/openalex/client";
+import { prisma as defaultPrisma } from "@/lib/prisma";
+import { createLogger, type Logger } from "@/lib/logger";
+import { searchOpenAlexWorks as defaultSearchOpenAlexWorks, DEFAULT_RESULTS_PER_INTEREST } from "@/lib/openalex/client";
 import { mapOpenAlexWorkToNormalizedPaper } from "@/lib/openalex/mapper";
+import { ProfileNotFoundError } from "./errors";
 
-const discoveryLogger = createLogger("discovery.service");
+const defaultDiscoveryLogger = createLogger("discovery.service");
 
 export const MIN_RESULTS_PER_INTEREST = 1;
 export const MAX_RESULTS_PER_INTEREST = 20;
@@ -15,12 +16,18 @@ export interface DiscoveryOptions {
   resultsPerInterest?: number;
 }
 
+export interface DiscoveryDeps {
+  db?: typeof defaultPrisma;
+  searchWorks?: typeof defaultSearchOpenAlexWorks;
+  logger?: Logger;
+}
+
 export interface DiscoverySummary {
   interestsProcessed: number;
   papersFound: number;
   newPapersSaved: number;
   existingPapers: number;
-  errors: { interest: string; error: string }[];
+  errors: { interest: string; code: string; error: string }[];
 }
 
 /**
@@ -30,8 +37,13 @@ export interface DiscoverySummary {
  * accepts caller-supplied emails or falls back to demo/default accounts.
  */
 export async function discoverPapersForUser(
-  options: DiscoveryOptions
+  options: DiscoveryOptions,
+  deps?: DiscoveryDeps
 ): Promise<DiscoverySummary> {
+  const prisma = deps?.db ?? defaultPrisma;
+  const searchOpenAlexWorks = deps?.searchWorks ?? defaultSearchOpenAlexWorks;
+  const discoveryLogger = deps?.logger ?? defaultDiscoveryLogger;
+
   const prismaUserId = typeof options.prismaUserId === "string" ? options.prismaUserId.trim() : "";
   if (!prismaUserId) {
     throw new Error("A verified Prisma userId is required for research discovery.");
@@ -66,7 +78,7 @@ export async function discoverPapersForUser(
   });
 
   if (!user || !user.profile) {
-    throw new Error("Research profile not found for the authenticated user.");
+    throw new ProfileNotFoundError("Research profile not found for the authenticated user.");
   }
 
   const profileInterests = user.profile.interests.map((pi) => pi.interest);
@@ -190,14 +202,18 @@ export async function discoverPapersForUser(
         });
       }
     } catch (err: unknown) {
-      const errorMessage = err instanceof Error ? err.message : String(err);
+      // Never expose raw provider URLs, Prisma errors, or secrets in client-facing summaries.
       discoveryLogger.error("Error discovering papers for interest", {
-        interest: interest.name,
+        operation: "discoverPapersForUser",
+        userId: prismaUserId,
+        interestSlug: interest.slug,
+        errorName: err instanceof Error ? err.name : typeof err,
         error: err,
       });
       summary.errors.push({
         interest: interest.name,
-        error: errorMessage,
+        code: "DISCOVERY_INTEREST_FAILED",
+        error: "Unable to fetch papers for this interest right now.",
       });
       // Do not crash the entire process if one interest fails
     }

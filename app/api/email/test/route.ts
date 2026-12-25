@@ -1,6 +1,7 @@
 import { NextRequest, NextResponse } from "next/server";
 import { prisma } from "@/lib/prisma";
 import { sendTestEmail } from "@/lib/email/service";
+import { InvalidRecipientError } from "@/lib/services/errors";
 import { createLogger } from "@/lib/logger";
 import {
   apiErrorResponse,
@@ -36,14 +37,30 @@ export async function POST(request: NextRequest) {
 
     const result = await sendTestEmail(user.id, access.authUser.email, user.name);
 
-    return NextResponse.json({
-      success: result.success,
-      status: result.status,
-      deliveryId: result.deliveryId,
-      providerMessageId: result.providerMessageId,
-      error: result.success ? undefined : "Test email delivery could not be completed.",
-    });
+    const httpStatus =
+      result.code === "PROVIDER_NOT_CONFIGURED"
+        ? 503
+        : result.status === "PENDING_CONFLICT"
+        ? 409
+        : result.status === "UNCERTAIN" || result.status === "FAILED"
+        ? 502
+        : 200;
+
+    return NextResponse.json(
+      {
+        success: result.success,
+        status: result.status,
+        code: result.code,
+        deliveryId: result.deliveryId,
+        providerMessageId: result.providerMessageId,
+        error: result.success ? undefined : result.error ?? "Test email delivery could not be completed.",
+      },
+      { status: httpStatus }
+    );
   } catch (error) {
+    if (error instanceof InvalidRecipientError) {
+      return apiErrorResponse(400, error.message, { code: error.code });
+    }
     return handleApiError(testEmailLogger, "Failed to send test email.", error, {
       method: "POST",
     });

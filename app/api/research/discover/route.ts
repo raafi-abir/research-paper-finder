@@ -7,11 +7,13 @@ import {
 } from "@/lib/services/discoveryService";
 import { createLogger } from "@/lib/logger";
 import {
+  apiErrorResponse,
   handleApiError,
   parseJsonBody,
   requireAuthenticatedMappedUser,
   validateSameOrigin,
 } from "@/lib/auth/apiGuards";
+import { ProfileNotFoundError } from "@/lib/services/errors";
 
 const discoverLogger = createLogger("api.research.discover");
 
@@ -53,6 +55,9 @@ export async function POST(request: NextRequest) {
       summary,
     });
   } catch (error) {
+    if (error instanceof ProfileNotFoundError) {
+      return apiErrorResponse(404, error.message, { code: error.code });
+    }
     return handleApiError(discoverLogger, "Research discovery could not be completed.", error, {
       method: "POST",
     });

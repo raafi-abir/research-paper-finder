@@ -1,25 +1,45 @@
 // lib/email/digestBuilder.ts
-import { prisma } from "@/lib/prisma";
+import { prisma as defaultPrisma } from "@/lib/prisma";
 import { getAppUrl } from "@/lib/env";
 import { rankAndDiversifyPapers } from "@/lib/ranking/engine";
 import { UserProfileContext, PaperCandidate } from "@/lib/ranking/types";
+import { ProfileNotFoundError } from "@/lib/services/errors";
+import { normalizeAndValidateRecipientEmail } from "./recipient";
 import { DigestPaper, ResearchDigestData } from "./types";
 
 export interface BuildDigestOptions {
+  /** Authoritative verified recipient email from server-side auth context (never client input). */
+  verifiedRecipientEmail: string;
   maxPapers?: number;
-  forceIncludeAll?: boolean; // ignore already sent filter for test/preview
-  forceSend?: boolean; // ignore emailDigestEnabled
+  forceIncludeAll?: boolean; // ignore already-sent paper filter for previewing content
+}
+
+export interface DigestBuilderDeps {
+  db?: typeof defaultPrisma;
 }
 
 /**
  * Build a structured, personalized research digest for a specific user.
  * Combines Phase 4 relevance ranking and Phase 5 AI summaries.
- * Returns null if no new qualifying papers are available.
+ * Returns null if the user has opted out of digests or no new qualifying papers exist.
+ *
+ * Security invariants:
+ * - Always requires and validates an authoritative server-side recipient email;
+ *   never silently falls back to stale Prisma `user.email`.
+ * - User-triggered digest generation ALWAYS respects `emailDigestEnabled === false`.
+ *   Any future automated/scheduled digest bypass must use a separate explicitly
+ *   authorized server-side mechanism.
  */
 export async function buildResearchDigest(
   userId: string,
-  options: BuildDigestOptions = {}
+  options: BuildDigestOptions,
+  deps?: DigestBuilderDeps
 ): Promise<ResearchDigestData | null> {
+  const verifiedRecipientEmail = normalizeAndValidateRecipientEmail(
+    options.verifiedRecipientEmail
+  );
+  const prisma = deps?.db ?? defaultPrisma;
+
   // 1. Load user profile and interests
   const user = await prisma.user.findUnique({
     where: { id: userId },
@@ -35,11 +55,11 @@ export async function buildResearchDigest(
   });
 
   if (!user || !user.profile) {
-    throw new Error(`User or ResearchProfile with ID "${userId}" not found.`);
+    throw new ProfileNotFoundError("Research profile not found for the authenticated user.");
   }
 
-  // Check user email preferences
-  if (!user.profile.emailDigestEnabled && !options.forceSend) {
+  // Unconditionally enforce digest opt-out (forceSend bypass is strictly disallowed).
+  if (!user.profile.emailDigestEnabled) {
     return null;
   }
 
@@ -196,7 +216,7 @@ export async function buildResearchDigest(
   const appUrl = getAppUrl();
 
   return {
-    recipientEmail: user.email,
+    recipientEmail: verifiedRecipientEmail,
     recipientName: user.name,
     academicField: user.profile.academicField,
     userInterests: userProfileContext.interests.map((i) => i.name),

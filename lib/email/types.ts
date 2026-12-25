@@ -27,10 +27,18 @@ export interface ResearchDigestData {
   appUrl: string;
 }
 
+export type EmailDeliveryStatus =
+  | "SENT"
+  | "FAILED"
+  | "SKIPPED"
+  | "PENDING_CONFLICT"
+  | "UNCERTAIN";
+
 export interface EmailDeliveryResult {
   success: boolean;
   deliveryId?: string;
-  status: "SENT" | "FAILED" | "SKIPPED";
+  status: EmailDeliveryStatus;
+  code?: string;
   provider: string;
   providerMessageId?: string | null;
   papersIncluded: number;
@@ -38,7 +46,9 @@ export interface EmailDeliveryResult {
 }
 
 export interface SendDigestOptions {
-  forceSend?: boolean;
+  /** Authoritative verified recipient email supplied strictly from server-side auth context. */
+  verifiedRecipientEmail: string;
   idempotencyKey?: string;
   maxPapers?: number;
+  forceIncludeAll?: boolean;
 }

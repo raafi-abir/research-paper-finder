@@ -1,5 +1,4 @@
 import { NextRequest, NextResponse } from "next/server";
-import { ResearchLevel, DeliveryFrequency } from "@prisma/client";
 import { prisma } from "@/lib/prisma";
 import { ProfileUpdateSchema } from "@/lib/validations";
 import { createLogger } from "@/lib/logger";
@@ -10,6 +9,8 @@ import {
   requireAuthenticatedMappedUser,
   validateSameOrigin,
 } from "@/lib/auth/apiGuards";
+import { updateUserProfileAtomic } from "@/lib/services/profileService";
+import { ProfileUserNotFoundError, ProfileValidationError } from "@/lib/services/errors";
 
 const profileLogger = createLogger("api.profile");
 
@@ -48,7 +49,7 @@ export async function GET() {
         user: {
           id: user.id,
           name: user.name,
-          email: user.email,
+          email: access.authUser.email,
         },
         profile: null,
       });
@@ -60,7 +61,7 @@ export async function GET() {
       user: {
         id: user.id,
         name: user.name,
-        email: user.email,
+        email: access.authUser.email,
       },
       profile: {
         id: user.profile.id,
@@ -102,77 +103,27 @@ export async function POST(request: NextRequest) {
     return parsed.response;
   }
 
-  const data = parsed.data;
-
   try {
-    const existingUser = await prisma.user.findUnique({
-      where: { id: access.prismaUser.id },
-      select: { id: true, name: true },
-    });
-
-    if (!existingUser) {
-      return apiErrorResponse(404, "Authenticated user record not found.", {
-        code: "USER_NOT_FOUND",
-      });
-    }
-
-    const updatedName = data.name || existingUser.name;
-    const researchLevel = (data.researchLevel as ResearchLevel) || ResearchLevel.GRADUATE;
-    const deliveryFrequency =
-      (data.deliveryFrequency as DeliveryFrequency) || DeliveryFrequency.EVERY_3_DAYS;
-
-    await prisma.user.update({
-      where: { id: existingUser.id },
-      data: { name: updatedName },
-    });
-
-    const profile = await prisma.researchProfile.upsert({
-      where: { userId: existingUser.id },
-      update: {
-        academicField: data.academicField,
-        researchLevel,
-        researchContext: data.researchContext || "",
-        researchGoals: data.researchGoals || [],
-        deliveryFrequency,
-        papersPerDigest: data.papersPerDigest,
-        emailDigestEnabled: data.emailDigestEnabled,
-      },
-      create: {
-        userId: existingUser.id,
-        academicField: data.academicField,
-        researchLevel,
-        researchContext: data.researchContext || "",
-        researchGoals: data.researchGoals || [],
-        deliveryFrequency,
-        papersPerDigest: data.papersPerDigest,
-        emailDigestEnabled: data.emailDigestEnabled,
-      },
-    });
-
-    await prisma.researchProfileInterest.deleteMany({
-      where: { researchProfileId: profile.id },
-    });
-
-    const interestRecords = await prisma.interest.findMany({
-      where: { slug: { in: data.interestSlugs } },
-    });
-
-    if (interestRecords.length > 0) {
-      await prisma.researchProfileInterest.createMany({
-        data: interestRecords.map((i) => ({
-          researchProfileId: profile.id,
-          interestId: i.id,
-        })),
-      });
-    }
+    const updated = await updateUserProfileAtomic(access.prismaUser.id, parsed.data);
 
     return NextResponse.json({
       success: true,
       message: "Research profile updated successfully",
-      profileId: profile.id,
-      userId: existingUser.id,
+      profileId: updated.profileId,
+      userId: updated.userId,
     });
   } catch (error) {
+    if (error instanceof ProfileUserNotFoundError) {
+      return apiErrorResponse(404, error.message, {
+        code: error.code,
+      });
+    }
+    if (error instanceof ProfileValidationError) {
+      return apiErrorResponse(400, error.message, {
+        code: error.code,
+        details: error.details,
+      });
+    }
     return handleApiError(profileLogger, "Failed to save profile.", error, {
       method: "POST",
     });

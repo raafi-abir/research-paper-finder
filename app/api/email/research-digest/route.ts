@@ -2,6 +2,7 @@ import { NextRequest, NextResponse } from "next/server";
 import { z } from "zod";
 import { prisma } from "@/lib/prisma";
 import { sendResearchDigest } from "@/lib/email/service";
+import { InvalidRecipientError, ProfileNotFoundError } from "@/lib/services/errors";
 import { createLogger } from "@/lib/logger";
 import {
   apiErrorResponse,
@@ -46,19 +47,38 @@ export async function POST(request: NextRequest) {
     }
 
     const result = await sendResearchDigest(user.id, {
+      verifiedRecipientEmail: access.authUser.email,
       maxPapers: parsed.data.maxPapers,
-      forceSend: false,
     });
 
-    return NextResponse.json({
-      success: result.success,
-      status: result.status,
-      papersIncluded: result.papersIncluded,
-      deliveryId: result.deliveryId,
-      providerMessageId: result.providerMessageId,
-      error: result.success ? undefined : "Digest delivery could not be completed.",
-    });
+    const httpStatus =
+      result.code === "PROVIDER_NOT_CONFIGURED"
+        ? 503
+        : result.status === "PENDING_CONFLICT"
+        ? 409
+        : result.status === "UNCERTAIN" || result.status === "FAILED"
+        ? 502
+        : 200;
+
+    return NextResponse.json(
+      {
+        success: result.success,
+        status: result.status,
+        code: result.code,
+        papersIncluded: result.papersIncluded,
+        deliveryId: result.deliveryId,
+        providerMessageId: result.providerMessageId,
+        error: result.success ? undefined : result.error ?? "Digest delivery could not be completed.",
+      },
+      { status: httpStatus }
+    );
   } catch (error) {
+    if (error instanceof ProfileNotFoundError) {
+      return apiErrorResponse(404, error.message, { code: error.code });
+    }
+    if (error instanceof InvalidRecipientError) {
+      return apiErrorResponse(400, error.message, { code: error.code });
+    }
     return handleApiError(digestLogger, "Failed to deliver research digest.", error, {
       method: "POST",
     });
